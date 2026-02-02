@@ -8,18 +8,17 @@ ENV PYTHONUNBUFFERED=1 \
     UV_CACHE_DIR=/tmp/uv-cache \
     UV_NO_CACHE=1
 
-# Create app user
-RUN groupadd -r appuser && useradd -r -g appuser appuser
+# Create deploy user with a home directory
+RUN groupadd -r deploy \
+ && useradd -m -d /home/deploy -s /bin/bash -g deploy deploy
 
 # Install system dependencies
 RUN apt-get update && apt-get install -y curl \
-    && rm -rf /var/lib/apt/lists/*
+ && rm -rf /var/lib/apt/lists/*
 
-# Ensure /home/appuser/.cache/uv exists and is writable
-RUN mkdir -p /home/appuser/.cache/uv && chown -R appuser:appuser /home/appuser/.cache/uv && chmod -R 777 /home/appuser/.cache/uv
-
-# Create uv cache directory (IMPORTANT: before uv runs)
-RUN mkdir -p /tmp/uv-cache && chmod -R 777 /tmp/uv-cache
+# Prepare cache directories
+RUN mkdir -p /home/deploy/.cache/uv /tmp/uv-cache \
+ && chown -R deploy:deploy /home/deploy /tmp/uv-cache
 
 # Set work directory
 WORKDIR /app
@@ -29,16 +28,16 @@ COPY ../pyproject.toml ../uv.lock ./
 
 # Install uv and dependencies
 RUN pip install --no-cache-dir uv \
-    && uv sync --frozen --no-install-project --no-dev
+ && uv sync --frozen --no-install-project --no-dev
 
 # Copy application code
 COPY .. .
 
 # Fix ownership ONCE
-RUN chown -R appuser:appuser /app
+RUN chown -R deploy:deploy /app
 
-# Switch to appuser
-USER appuser
+# Switch to deploy user
+USER deploy
 
 # Expose port
 EXPOSE 8000
@@ -48,4 +47,4 @@ HEALTHCHECK --interval=30s --timeout=30s --start-period=5s --retries=3 \
     CMD curl -f http://localhost:8000/ || exit 1
 
 # Run app
-CMD ["/app/.venv/bin/uv", "run", "--frozen", "fastapi", "run", "main.py", "--host", "0.0.0.0", "--port", "8000", "--cache-dir", "/tmp/uv-cache"]
+CMD ["/app/.venv/bin/uv", "run", "--frozen", "fastapi", "run", "main.py", "--host", "0.0.0.0", "--port", "8000"]
