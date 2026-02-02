@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y curl \
     && rm -rf /var/lib/apt/lists/*
 
 # Create uv cache directory for appuser
-RUN mkdir -p /home/appuser/.cache/uv && chmod -R 777 /home/appuser/.cache/uv
+RUN mkdir -p /home/appuser/.cache/uv && chown -R appuser:appuser /home/appuser/.cache/uv && chmod -R 777 /home/appuser/.cache/uv
 
 # Create uv cache directory (IMPORTANT: before uv runs)
 RUN mkdir -p /tmp/uv-cache && chmod -R 777 /tmp/uv-cache
