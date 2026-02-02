@@ -29,12 +29,12 @@ app = FastAPI(
 
 # Rate limiting
 limiter = Limiter(key_func=get_remote_address)
-WorkNext.state.limiter = limiter
-WorkNext.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
-WorkNext.add_middleware(SlowAPIMiddleware)
+app.state.limiter = limiter
+app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+app.add_middleware(SlowAPIMiddleware)
 
 # CORS middleware
-WorkNext.add_middleware(
+app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origins_list,
     allow_credentials=True,
