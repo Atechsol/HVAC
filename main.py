@@ -14,23 +14,23 @@ import os
 
 load_dotenv()
 
-app = FastAPI(
+WorkNext = FastAPI(
     title="WorkNext Backend API",
     description="Production-ready FastAPI backend with MongoDB",
     version="1.0.0"
 )
 
 # Include routers
-app.include_router(users_router)
+WorkNext.include_router(users_router)
 
 # Rate limiting
 limiter = Limiter(key_func=get_remote_address)
-app.state.limiter = limiter
-app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
-app.add_middleware(SlowAPIMiddleware)
+WorkNext.state.limiter = limiter
+WorkNext.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+WorkNext.add_middleware(SlowAPIMiddleware)
 
 # CORS middleware
-app.add_middleware(
+WorkNext.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],  # Add your frontend URLs
     allow_credentials=True,
@@ -39,7 +39,7 @@ app.add_middleware(
 )
 
 # Security headers middleware
-@app.middleware("http")
+@WorkNext.middleware("http")
 async def add_security_headers(request, call_next):
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -52,7 +52,7 @@ async def add_security_headers(request, call_next):
 
 # Trusted host middleware (for production)
 if os.getenv("ENVIRONMENT") == "production":
-    app.add_middleware(
+    WorkNext.add_middleware(
         TrustedHostMiddleware,
         allowed_hosts=["yourdomain.com", "*.yourdomain.com"]  # Replace with your actual domain
     )
@@ -67,7 +67,7 @@ async def check_db_connection():
         print(f"Database connection failed: {e}")
         return False
 
-@app.get("/")
+@WorkNext.get("/")
 @limiter.limit("10/minute")
 async def health(request: Request):
     dbStatus = await check_db_connection()
@@ -77,7 +77,7 @@ async def health(request: Request):
         "timestamp": "2026-02-01T00:00:00Z"  # Using current date from context
     }
 
-@app.get("/health/db")
+@WorkNext.get("/health/db")
 @limiter.limit("5/minute")
 async def dbHealth(request: Request):
     """Dedicated database health check"""

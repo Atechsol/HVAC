@@ -1,4 +1,3 @@
-version: '3.8'
 
 services:
   app:
@@ -7,62 +6,10 @@ services:
       dockerfile: docker/Dockerfile
     ports:
       - "8000:8000"
-    environment:
-      - MONGODB_URI=mongodb://mongodb:27017/worknext
-      - ENVIRONMENT=production
-    depends_on:
-      - mongodb
-    networks:
-      - worknext-network
-    restart: unless-stopped
-    deploy:
-      resources:
-        limits:
-          cpus: '1.0'
-          memory: 1G
-        reservations:
-          cpus: '0.5'
-          memory: 512M
-
-  mongodb:
-    image: mongo:7.0
-    environment:
-      MONGO_INITDB_ROOT_USERNAME: ${MONGO_ROOT_USERNAME:-admin}
-      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD:-changeme123}
-      MONGO_INITDB_DATABASE: worknext
+    env_file:
+      - ../.env
     volumes:
-      - mongodb_data:/data/db
-      - ./init-mongo.js:/docker-entrypoint-initdb.d/init-mongo.js:ro
-    networks:
-      - worknext-network
+      - ..:/app
+      - /app/.venv
+    network_mode: host
     restart: unless-stopped
-    deploy:
-      resources:
-        limits:
-          cpus: '1.0'
-          memory: 2G
-        reservations:
-          cpus: '0.5'
-          memory: 1G
-
-  nginx:
-    image: nginx:1.25-alpine
-    ports:
-      - "80:80"
-      - "443:443"
-    volumes:
-      - ./nginx.conf:/etc/nginx/nginx.conf:ro
-      - ./ssl:/etc/nginx/ssl:ro
-    depends_on:
-      - app
-    networks:
-      - worknext-network
-    restart: unless-stopped
-
-volumes:
-  mongodb_data:
-    driver: local
-
-networks:
-  worknext-network:
-    driver: bridge
