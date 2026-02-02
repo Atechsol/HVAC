@@ -1,46 +1,39 @@
-# Use Python 3.12 slim image
 FROM python:3.12-slim
 
-# Set environment variables
+# Environment variables
 ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    UV_CACHE_DIR=/tmp/uv-cache
 
 # Create app user
 RUN groupadd -r appuser && useradd -r -g appuser appuser
 
+# Install system dependencies
+RUN apt-get update && apt-get install -y curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Create uv cache directory (IMPORTANT: before uv runs)
+RUN mkdir -p /tmp/uv-cache && chmod -R 777 /tmp/uv-cache
+
 # Set work directory
 WORKDIR /app
 
-# Set UV cache directory
-ENV UV_CACHE_DIR=/app/.cache
-
-# Install system dependencies
-RUN apt-get update && apt-get install -y \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
-
-# Copy requirements first for better caching
+# Copy dependency files first
 COPY ../pyproject.toml ../uv.lock ./
 
-# Install Python dependencies
-RUN pip install --no-cache-dir uv && \
-    uv sync --frozen --no-install-project --no-dev
+# Install uv and dependencies
+RUN pip install --no-cache-dir uv \
+    && uv sync --frozen --no-install-project --no-dev
 
 # Copy application code
 COPY .. .
 
-# Change ownership to appuser
+# Fix ownership ONCE
 RUN chown -R appuser:appuser /app
 
-# Create cache directory
-RUN mkdir -p /app/.cache
-
-# Create cache directory for appuser (if needed)
-RUN mkdir -p /home/appuser/.cache && chown -R appuser:appuser /home/appuser/.cache
-
-# Switch to non-root user
+# Switch user
 USER appuser
 
 # Expose port
@@ -50,5 +43,5 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=30s --start-period=5s --retries=3 \
     CMD curl -f http://localhost:8000/ || exit 1
 
-# Run the application
+# Run app
 CMD ["uv", "run", "--frozen", "fastapi", "run", "main.py", "--host", "0.0.0.0", "--port", "8000"]
