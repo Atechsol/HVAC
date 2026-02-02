@@ -9,7 +9,7 @@ WORKDIR /app
 COPY . .
 
 # Install dependencies (no runtime cache)
-RUN uv sync --frozen --no-cache
+RUN uv sync --frozen --no-cache --no-install-project
 
 EXPOSE 8000
 
