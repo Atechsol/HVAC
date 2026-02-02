@@ -15,7 +15,7 @@ RUN groupadd -r appuser && useradd -r -g appuser appuser
 RUN apt-get update && apt-get install -y curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Create uv cache directory for appuser
+# Ensure /home/appuser/.cache/uv exists and is writable
 RUN mkdir -p /home/appuser/.cache/uv && chown -R appuser:appuser /home/appuser/.cache/uv && chmod -R 777 /home/appuser/.cache/uv
 
 # Create uv cache directory (IMPORTANT: before uv runs)
@@ -37,7 +37,7 @@ COPY .. .
 # Fix ownership ONCE
 RUN chown -R appuser:appuser /app
 
-# Switch user
+# Switch to appuser
 USER appuser
 
 # Expose port
