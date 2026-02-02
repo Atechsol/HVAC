@@ -1,27 +1,31 @@
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import JSONResponse
 from slowapi import Limiter, _rate_limit_exceeded_handler
 from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
-import asyncio
-from db.mongo import db, client
-from dotenv import load_dotenv
-from api.v1.routes.users import router as users_router
-import os
+from contextlib import asynccontextmanager
 
-load_dotenv()
+from db.mongo import connect_to_mongo, close_mongo_connection, client
+from core.config import settings
+from api.v1.routes import auth, users
+
+# Lifespan context manager for startup/shutdown events
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    # Startup
+    await connect_to_mongo()
+    yield
+    # Shutdown
+    await close_mongo_connection()
 
 app = FastAPI(
-    title="WorkNext Backend API",
-    description="Production-ready FastAPI backend with MongoDB",
-    version="1.0.0"
+    title="WorkNest EOS Backend",
+    description="Strategic Marketing Co - Employee Operating System",
+    version="1.0.0",
+    lifespan=lifespan
 )
-
-# Include routers
-app.include_router(users_router)
 
 # Rate limiting
 limiter = Limiter(key_func=get_remote_address)
@@ -32,7 +36,7 @@ app.add_middleware(SlowAPIMiddleware)
 # CORS middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],  # Add your frontend URLs
+    allow_origins=settings.cors_origins_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -40,7 +44,7 @@ app.add_middleware(
 
 # Security headers middleware
 @app.middleware("http")
-async def add_security_headers(request, call_next):
+async def add_security_headers(request: Request, call_next):
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
@@ -50,47 +54,46 @@ async def add_security_headers(request, call_next):
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
     return response
 
-# Trusted host middleware (for production)
-if os.getenv("ENVIRONMENT") == "production":
-    app.add_middleware(
-        TrustedHostMiddleware,
-        allowed_hosts=["yourdomain.com", "*.yourdomain.com"]  # Replace with your actual domain
-    )
+# Include routers
+app.include_router(auth.router, prefix="/api/v1")
+app.include_router(users.router, prefix="/api/v1")
 
-async def check_db_connection():
-    """Check MongoDB connection"""
-    try:
-        # Ping the database
-        await client.admin.command('ping')
-        return True
-    except Exception as e:
-        print(f"Database connection failed: {e}")
-        return False
-
+# Health check endpoints
 @app.get("/")
 @limiter.limit("10/minute")
-async def health(request: Request):
-    dbStatus = await check_db_connection()
-    return {
-        "status": "ok" if dbStatus else "error",
-        "database": "connected" if dbStatus else "disconnected",
-        "timestamp": "2026-02-01T00:00:00Z"  # Using current date from context
-    }
-
-@app.get("/health/db")
-@limiter.limit("5/minute")
-async def dbHealth(request: Request):
-    """Dedicated database health check"""
+async def root(request: Request):
+    """Root health check"""
     try:
         await client.admin.command('ping')
-        # Get some basic stats
-        stats = await db.command("dbStats")
+        db_status = "connected"
+    except:
+        db_status = "disconnected"
+    
+    return {
+        "status": "ok" if db_status == "connected" else "error",
+        "service": "WorkNest EOS Backend",
+        "version": "1.0.0",
+        "database": db_status
+    }
+
+@app.get("/health")
+@limiter.limit("20/minute")
+async def health_check(request: Request):
+    """Detailed health check"""
+    try:
+        await client.admin.command('ping')
         return {
             "status": "healthy",
-            "database": db.name,
-            "collections": stats.get("collections", 0),
-            "objects": stats.get("objects", 0),
-            "dataSize": stats.get("dataSize", 0)
+            "service": "WorkNest EOS",
+            "environment": settings.ENVIRONMENT,
+            "database": "connected"
         }
     except Exception as e:
-        raise HTTPException(status_code=503, detail=f"Database unhealthy: {str(e)}")
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "unhealthy",
+                "service": "WorkNest EOS",
+                "error": str(e)
+            }
+        )

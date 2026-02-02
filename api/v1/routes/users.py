@@ -1,149 +1,279 @@
-from fastapi import APIRouter, HTTPException, Request
-from typing import List, Optional
+from fastapi import APIRouter, Depends, HTTPException, status
+from typing import List
 from datetime import datetime
 from bson import ObjectId
-from db.mongo import db
-from slowapi import Limiter
-from slowapi.util import get_remote_address
-from models.user import UserCreate, UserUpdate, UserResponse, UserStats
+from db.mongo import get_database
+from core.security import get_password_hash
+from schemas.user import UserCreate, UserUpdate, UserResponse
+from models.user import OfficeHours
+from api.v1.deps import get_current_super_admin, get_current_user
 
-# Initialize rate limiter for this router
-limiter = Limiter(key_func=get_remote_address)
+router = APIRouter(prefix="/users", tags=["User Management"])
 
-router = APIRouter(
-    prefix="/users",
-    tags=["users"],
-    responses={404: {"description": "Not found"}},
-)
-
-@router.post("/", response_model=UserResponse)
-@limiter.limit("10/minute")
-async def createUser(request: Request, user: UserCreate):
-    """Create a new user"""
+@router.post("/", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
+async def create_user(
+    user_data: UserCreate,
+    current_user: dict = Depends(get_current_super_admin),
+    db = Depends(get_database)
+):
+    """
+    Create a new user (Only Super Admin)
+    """
     # Check if user with this email already exists
-    existing_user = await db.users.find_one({"email": user.email})
+    existing_user = await db.users.find_one({"email": user_data.email})
     if existing_user:
-        raise HTTPException(status_code=400, detail="User with this email already exists")
-
-    user_dict = user.dict()
-    user_dict["createdAt"] = datetime.utcnow()
-    user_dict["updatedAt"] = datetime.utcnow()
-
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="User with this email already exists"
+        )
+    
+    # Prepare user data
+    user_dict = user_data.model_dump(exclude={"password"})
+    user_dict["hashed_password"] = get_password_hash(user_data.password)
+    user_dict["created_at"] = datetime.utcnow()
+    user_dict["updated_at"] = datetime.utcnow()
+    user_dict["created_by"] = str(current_user["_id"])
+    user_dict["managed_teams"] = []
+    
+    # Set default office hours if not provided
+    if not user_dict.get("office_hours"):
+        user_dict["office_hours"] = {"start": "09:00", "end": "18:00"}
+    
+    # Insert user
     result = await db.users.insert_one(user_dict)
     created_user = await db.users.find_one({"_id": result.inserted_id})
-
-    return UserResponse(**created_user)
+    
+    # Create audit log
+    try:
+        await db.audit_logs.insert_one({
+            "user_id": str(current_user["_id"]),
+            "user_name": current_user["full_name"],
+            "user_email": current_user["email"],
+            "user_role": current_user["role"],
+            "action_type": "user_created",
+            "action_description": f"Created new user: {created_user['full_name']} ({created_user['email']})",
+            "timestamp": datetime.utcnow(),
+            "metadata": {
+                "new_user_id": str(created_user["_id"]),
+                "new_user_email": created_user["email"],
+                "new_user_role": created_user["role"]
+            }
+        })
+    except Exception as e:
+        print(f"⚠️ Failed to create audit log: {e}")
+    
+    return UserResponse(
+        id=str(created_user["_id"]),
+        email=created_user["email"],
+        full_name=created_user["full_name"],
+        role=created_user["role"],
+        is_active=created_user["is_active"],
+        office_hours=OfficeHours(**created_user["office_hours"]),
+        required_hours=created_user["required_hours"],
+        base_salary=created_user["base_salary"],
+        team_id=created_user.get("team_id"),
+        reporting_to=created_user.get("reporting_to"),
+        managed_teams=created_user.get("managed_teams", []),
+        created_at=created_user["created_at"]
+    )
 
 @router.get("/", response_model=List[UserResponse])
-@limiter.limit("20/minute")
-async def getUsers(request: Request, skip: int = 0, limit: int = 10, activeOnly: bool = True):
-    """Get all users with pagination"""
-    query = {"isActive": True} if activeOnly else {}
-
+async def get_all_users(
+    skip: int = 0,
+    limit: int = 100,
+    role: str = None,
+    active_only: bool = True,
+    current_user: dict = Depends(get_current_user),
+    db = Depends(get_database)
+):
+    """
+    Get all users with filters
+    - Super Admin: Can see all users
+    - Team Lead: Can see only their team members
+    - Employee: Can see only themselves
+    """
+    query = {}
+    
+    # Apply role-based filtering
+    if current_user["role"] == "employee":
+        # Employees can only see themselves
+        query["_id"] = current_user["_id"]
+    elif current_user["role"] == "team_lead":
+        # Team leads can see their team members
+        query["$or"] = [
+            {"team_id": {"$in": current_user.get("managed_teams", [])}},
+            {"_id": current_user["_id"]}
+        ]
+    # Super admin can see all users (no additional filter)
+    
+    # Apply additional filters
+    if active_only:
+        query["is_active"] = True
+    if role:
+        query["role"] = role
+    
+    # Fetch users
     users = []
-    cursor = db.users.find(query).skip(skip).limit(limit).sort("createdAt", -1)
+    cursor = db.users.find(query).skip(skip).limit(limit).sort("created_at", -1)
     async for user in cursor:
-        users.append(UserResponse(**user))
-
+        users.append(UserResponse(
+            id=str(user["_id"]),
+            email=user["email"],
+            full_name=user["full_name"],
+            role=user["role"],
+            is_active=user["is_active"],
+            office_hours=OfficeHours(**user.get("office_hours", {"start": "09:00", "end": "18:00"})),
+            required_hours=user.get("required_hours", 8.0),
+            base_salary=user.get("base_salary", 0.0),
+            team_id=user.get("team_id"),
+            reporting_to=user.get("reporting_to"),
+            managed_teams=user.get("managed_teams", []),
+            created_at=user.get("created_at", datetime.utcnow())
+        ))
+    
     return users
 
 @router.get("/{user_id}", response_model=UserResponse)
-@limiter.limit("30/minute")
-async def getUser(request: Request, user_id: str):
-    """Get a specific user by ID"""
+async def get_user(
+    user_id: str,
+    current_user: dict = Depends(get_current_user),
+    db = Depends(get_database)
+):
+    """
+    Get a specific user by ID
+    """
     try:
         user_id_obj = ObjectId(user_id)
     except:
-        raise HTTPException(status_code=400, detail="Invalid user ID format")
-
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid user ID format"
+        )
+    
+    # Check permissions
+    if current_user["role"] == "employee" and str(current_user["_id"]) != user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You can only view your own profile"
+        )
+    
     user = await db.users.find_one({"_id": user_id_obj})
     if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    return UserResponse(**user)
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found"
+        )
+    
+    return UserResponse(
+        id=str(user["_id"]),
+        email=user["email"],
+        full_name=user["full_name"],
+        role=user["role"],
+        is_active=user["is_active"],
+        office_hours=OfficeHours(**user.get("office_hours", {"start": "09:00", "end": "18:00"})),
+        required_hours=user.get("required_hours", 8.0),
+        base_salary=user.get("base_salary", 0.0),
+        team_id=user.get("team_id"),
+        reporting_to=user.get("reporting_to"),
+        managed_teams=user.get("managed_teams", []),
+        created_at=user.get("created_at", datetime.utcnow())
+    )
 
 @router.put("/{user_id}", response_model=UserResponse)
-@limiter.limit("10/minute")
-async def updateUser(request: Request, user_id: str, user_update: UserUpdate):
-    """Update a user"""
+async def update_user(
+    user_id: str,
+    user_update: UserUpdate,
+    current_user: dict = Depends(get_current_super_admin),
+    db = Depends(get_database)
+):
+    """
+    Update a user (Only Super Admin)
+    """
     try:
         user_id_obj = ObjectId(user_id)
     except:
-        raise HTTPException(status_code=400, detail="Invalid user ID format")
-
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid user ID format"
+        )
+    
     # Check if user exists
     existing_user = await db.users.find_one({"_id": user_id_obj})
     if not existing_user:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    # Check if email is being updated and if it's already taken
-    if user_update.email and user_update.email != existing_user["email"]:
-        email_exists = await db.users.find_one({"email": user_update.email, "_id": {"$ne": user_id_obj}})
-        if email_exists:
-            raise HTTPException(status_code=400, detail="Email already taken")
-
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found"
+        )
+    
     # Prepare update data
-    update_data = {k: v for k, v in user_update.dict().items() if v is not None}
+    update_data = {k: v for k, v in user_update.model_dump().items() if v is not None}
     if update_data:
-        update_data["updatedAt"] = datetime.utcnow()
-
+        update_data["updated_at"] = datetime.utcnow()
+        
         result = await db.users.update_one(
             {"_id": user_id_obj},
             {"$set": update_data}
         )
-
+        
         if result.modified_count == 0:
-            raise HTTPException(status_code=400, detail="No changes made")
-
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No changes made"
+            )
+    
     # Return updated user
     updated_user = await db.users.find_one({"_id": user_id_obj})
-    return UserResponse(**updated_user)
+    
+    return UserResponse(
+        id=str(updated_user["_id"]),
+        email=updated_user["email"],
+        full_name=updated_user["full_name"],
+        role=updated_user["role"],
+        is_active=updated_user["is_active"],
+        office_hours=OfficeHours(**updated_user.get("office_hours", {"start": "09:00", "end": "18:00"})),
+        required_hours=updated_user.get("required_hours", 8.0),
+        base_salary=updated_user.get("base_salary", 0.0),
+        team_id=updated_user.get("team_id"),
+        reporting_to=updated_user.get("reporting_to"),
+        managed_teams=updated_user.get("managed_teams", []),
+        created_at=updated_user.get("created_at", datetime.utcnow())
+    )
 
 @router.delete("/{user_id}")
-@limiter.limit("5/minute")
-async def deleteUser(request: Request, user_id: str, softDelete: bool = True):
-    """Delete a user (soft delete by default)"""
+async def delete_user(
+    user_id: str,
+    soft_delete: bool = True,
+    current_user: dict = Depends(get_current_super_admin),
+    db = Depends(get_database)
+):
+    """
+    Delete a user (Only Super Admin)
+    - soft_delete=True: Mark as inactive
+    - soft_delete=False: Permanently delete
+    """
     try:
         user_id_obj = ObjectId(user_id)
     except:
-        raise HTTPException(status_code=400, detail="Invalid user ID format")
-
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid user ID format"
+        )
+    
     user = await db.users.find_one({"_id": user_id_obj})
     if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    if softDelete:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found"
+        )
+    
+    if soft_delete:
         # Soft delete - mark as inactive
-        result = await db.users.update_one(
+        await db.users.update_one(
             {"_id": user_id_obj},
-            {"$set": {"isActive": False, "updatedAt": datetime.utcnow()}}
+            {"$set": {"is_active": False, "updated_at": datetime.utcnow()}}
         )
         return {"message": "User deactivated successfully"}
     else:
         # Hard delete
-        result = await db.users.delete_one({"_id": user_id_obj})
+        await db.users.delete_one({"_id": user_id_obj})
         return {"message": "User permanently deleted"}
-
-@router.get("/search/email/{email}", response_model=UserResponse)
-@limiter.limit("20/minute")
-async def getUserByEmail(request: Request, email: str):
-    """Get user by email"""
-    user = await db.users.find_one({"email": email, "isActive": True})
-    if not user:
-        raise HTTPException(status_code=404, detail="User not found")
-
-    return UserResponse(**user)
-
-@router.get("/stats/count", response_model=UserStats)
-@limiter.limit("10/minute")
-async def getUserStats(request: Request):
-    """Get user statistics"""
-    totalUsers = await db.users.count_documents({})
-    activeUsers = await db.users.count_documents({"isActive": True})
-    inactiveUsers = await db.users.count_documents({"isActive": False})
-
-    return UserStats(
-        totalUsers=totalUsers,
-        activeUsers=activeUsers,
-        inactiveUsers=inactiveUsers
-    )

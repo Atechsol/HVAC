@@ -1,5 +1,5 @@
 from pydantic import BaseModel, EmailStr, Field
-from typing import Optional
+from typing import Optional, List
 from datetime import datetime
 from bson import ObjectId
 
@@ -21,37 +21,33 @@ class PyObjectId(ObjectId):
         json_schema.update(type="string")
         return json_schema
 
-# Base user model
+class OfficeHours(BaseModel):
+    """Office hours configuration"""
+    start: str = "09:00"
+    end: str = "18:00"
+
 class UserBase(BaseModel):
-    name: str = Field(..., min_length=1, max_length=100)
+    """Base user model with common fields"""
     email: EmailStr
-    age: Optional[int] = Field(None, ge=0, le=150)
-    isActive: bool = True
+    full_name: str = Field(..., min_length=1, max_length=100)
+    role: str = Field(..., pattern="^(super_admin|team_lead|employee)$")
+    is_active: bool = True
+    office_hours: OfficeHours = OfficeHours()
+    required_hours: float = Field(default=8.0, ge=0, le=24)
+    base_salary: float = Field(default=0.0, ge=0)
+    team_id: Optional[str] = None
+    reporting_to: Optional[str] = None
 
-# User creation model
-class UserCreate(UserBase):
-    pass
-
-# User update model
-class UserUpdate(BaseModel):
-    name: Optional[str] = Field(None, min_length=1, max_length=100)
-    email: Optional[EmailStr] = None
-    age: Optional[int] = Field(None, ge=0, le=150)
-    isActive: Optional[bool] = None
-
-# User response model
-class UserResponse(UserBase):
+class UserInDB(UserBase):
+    """User model stored in database"""
     id: PyObjectId = Field(default_factory=PyObjectId, alias="_id")
-    createdAt: datetime
-    updatedAt: datetime
-
+    hashed_password: str
+    created_at: datetime = Field(default_factory=datetime.utcnow)
+    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_by: Optional[str] = None
+    managed_teams: List[str] = []  # For team_leads only
+    
     class Config:
-        allow_population_by_field_name = True
+        populate_by_name = True
         arbitrary_types_allowed = True
         json_encoders = {ObjectId: str}
-
-# User statistics model
-class UserStats(BaseModel):
-    totalUsers: int
-    activeUsers: int
-    inactiveUsers: int

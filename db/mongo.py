@@ -1,13 +1,28 @@
 from motor.motor_asyncio import AsyncIOMotorClient
-import os
-from urllib.parse import urlparse
+from core.config import settings
 
-# Get MongoDB URI from environment
-mongodb_uri = os.getenv("MONGODB_URI", "mongodb://localhost:27017/worknext")
+class Database:
+    client: AsyncIOMotorClient = None
+    
+db = Database()
 
-# Parse the URI to extract database name
-parsed_uri = urlparse(mongodb_uri)
-database_name = parsed_uri.path.lstrip('/') if parsed_uri.path else "worknext"
+async def get_database():
+    """Get database instance"""
+    return db.client[settings.DATABASE_NAME]
 
-client = AsyncIOMotorClient(mongodb_uri)
-db = client[database_name]
+async def connect_to_mongo():
+    """Connect to MongoDB"""
+    try:
+        db.client = AsyncIOMotorClient(settings.MONGODB_URI)
+        # Test connection
+        await db.client.admin.command('ping')
+        print(f"✅ Connected to MongoDB: {settings.DATABASE_NAME}")
+    except Exception as e:
+        print(f"❌ MongoDB connection failed: {e}")
+        raise
+
+async def close_mongo_connection():
+    """Close MongoDB connection"""
+    if db.client:
+        db.client.close()
+        print("✅ Closed MongoDB connection")

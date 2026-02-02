@@ -1,7 +1,7 @@
 [project]
-name = "backend"
-version = "0.1.0"
-description = "Add your description here"
+name = "worknest-backend"
+version = "1.0.0"
+description = "WorkNest EOS - Strategic Marketing Co Backend"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
@@ -10,4 +10,13 @@ dependencies = [
     "python-dotenv>=1.2.1",
     "slowapi>=0.1.9",
     "uvicorn[standard]>=0.32.0",
+    "python-jose[cryptography]>=3.3.0",
+    "passlib[bcrypt]>=1.7.4",
+    "python-multipart>=0.0.20",
+    "pydantic[email]>=2.12.4",
+    "pydantic-settings>=2.11.0",
 ]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
