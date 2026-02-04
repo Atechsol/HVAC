@@ -72,7 +72,7 @@ Backend/
 
 3. **Start the development server:**
    ```bash
-   uv run --active fastapi dev
+   uv run --active fastapi dev 
    ```
 
 The API will be available at:
