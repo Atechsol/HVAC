@@ -13,7 +13,7 @@ services:
     depends_on:
       - mongo
     environment:
-      MONGODB_URI: "mongodb://appuser:apppass123@mongo:27017/worknext?authSource=admin"
+      MONGODB_URI: "mongodb://appuser:apppass123@mongo:27017/worknext?authSource=worknext"
     restart: unless-stopped
 
   mongo:
