@@ -7,9 +7,15 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from contextlib import asynccontextmanager
 
-from db.mongo import connect_to_mongo, close_mongo_connection, client
+
+from db.mongo import connect_to_mongo, close_mongo_connection, db
 from core.config import settings
-from api.v1.routes import auth, users
+from api.v1.routes import auth, users, teams, attendance
+from api.v1.routes import team_lead_projects, ceo_projects
+from api.v1.routes import team_lead_tasks, employee_tasks
+from api.v1.routes import employee_leave, team_lead_leave, ceo_leave
+from api.v1.routes import activity, performance
+from api.v1.routes import messages, notes
 
 # Lifespan context manager for startup/shutdown events
 @asynccontextmanager
@@ -57,6 +63,19 @@ async def add_security_headers(request: Request, call_next):
 # Include routers
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(users.router, prefix="/api/v1")
+app.include_router(teams.router, prefix="/api/v1")
+app.include_router(attendance.router, prefix="/api/v1")
+app.include_router(team_lead_projects.router, prefix="/api/v1") 
+app.include_router(ceo_projects.router, prefix="/api/v1") 
+app.include_router(team_lead_tasks.router, prefix="/api/v1")
+app.include_router(employee_tasks.router, prefix="/api/v1")
+app.include_router(employee_leave.router, prefix="/api/v1") 
+app.include_router(team_lead_leave.router, prefix="/api/v1")
+app.include_router(ceo_leave.router, prefix="/api/v1")
+app.include_router(activity.router, prefix="/api/v1") 
+app.include_router(performance.router, prefix="/api/v1")
+app.include_router(messages.router, prefix="/api/v1")  
+app.include_router(notes.router, prefix="/api/v1")
 
 # Health check endpoints
 @app.get("/")
@@ -64,9 +83,10 @@ app.include_router(users.router, prefix="/api/v1")
 async def root(request: Request):
     """Root health check"""
     try:
-        await client.admin.command('ping')
+        await db.client.admin.command('ping')
         db_status = "connected"
-    except:
+    except Exception as e:
+        print(f"Health check error: {e}")
         db_status = "disconnected"
     
     return {
@@ -81,7 +101,7 @@ async def root(request: Request):
 async def health_check(request: Request):
     """Detailed health check"""
     try:
-        await client.admin.command('ping')
+        await db.client.admin.command('ping')
         return {
             "status": "healthy",
             "service": "WorkNest EOS",
