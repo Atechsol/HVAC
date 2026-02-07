@@ -47,7 +47,7 @@ async def check_project_name_exists(project_name: str, db, exclude_id: Optional[
     existing = await db.projects.find_one(query)
     return existing is not None
 
-async def count_completed_checkpoints(project: dict) -> int:
+def count_completed_checkpoints(project: dict) -> int:
     """Count completed checkpoints"""
     if not project.get("checkpoints"):
         return 0
@@ -120,6 +120,25 @@ async def create_project(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Team lead not found"
         )
+        
+    checkpoints_list = []
+    if project_data.checkpoints:
+        for idx, cp in enumerate(project_data.checkpoints, 1):
+            checkpoint_id = str(uuid.uuid4())
+            checkpoints_list.append({
+                "checkpoint_id": checkpoint_id,
+                "name": cp.name,
+                "description": cp.description,
+                "percentage": cp.percentage,
+                "status": "pending",
+                "started_at": None,
+                "completed_at": None,
+                "notes": None,
+                "order": idx,
+                "target_date": cp.target_date,
+                "created_at": datetime.utcnow(),
+                "updated_at": None
+            })
     
     # Create project
     new_project = {
@@ -234,6 +253,8 @@ async def get_all_projects(
         total_checkpoints = len(project.get("checkpoints", []))
         completed_checkpoints = count_completed_checkpoints(project)
         
+        creator = await get_user_details(project["created_by"], db)
+        
         result.append(ProjectResponse(
             id=str(project["_id"]),
             project_name=project["project_name"],
@@ -243,7 +264,7 @@ async def get_all_projects(
             team_id=project["team_id"],
             team_name=team["team_name"] if team else "Unknown",
             created_by=project["created_by"],
-            created_by_name=current_user["full_name"],
+            created_by_name=creator["full_name"] if creator else "Unknown",
             status=project["status"],
             priority=project.get("priority", "medium"),
             progress_percentage=project.get("progress_percentage", 0.0),

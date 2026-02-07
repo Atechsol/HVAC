@@ -31,12 +31,22 @@ class ProjectCreate(BaseModel):
     priority: Optional[str] = "medium"
     start_date: Optional[datetime] = None
     due_date: Optional[datetime] = None
+    checkpoints: Optional[List[CheckpointCreate]] = []
     
     @validator('priority')
     def validate_priority(cls, v):
         valid_priorities = ["low", "medium", "high", "critical"]
         if v not in valid_priorities:
             raise ValueError(f'Priority must be one of: {", ".join(valid_priorities)}')
+        return v
+    
+    @validator('checkpoints')
+    def validate_checkpoints(cls, v):
+        if v and len(v) > 0:
+            # Validate total percentage = 100
+            total_percentage = sum(cp.percentage for cp in v)
+            if abs(total_percentage - 100.0) > 0.01:
+                raise ValueError(f'Checkpoint percentages must sum to 100%. Current total: {total_percentage}%')
         return v
 
 class ProjectUpdate(BaseModel):
