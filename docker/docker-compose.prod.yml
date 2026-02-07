@@ -1,4 +1,3 @@
-
 services:
   app:
     build:
@@ -11,5 +10,18 @@ services:
     volumes:
       - ..:/app
       - /app/.venv
-    network_mode: host
+    depends_on:
+      - mongo
+    environment:
+      MONGODB_URI: "mongodb://appuser:apppass123@mongo:27017/worknext?authSource=admin"
     restart: unless-stopped
+
+  mongo:
+    image: mongo:6
+    restart: unless-stopped
+    volumes:
+      - mongo-data:/data/db
+      - ./init-mongo.js:/docker-entrypoint-initdb.d/init-mongo.js:ro
+
+volumes:
+  mongo-data:
