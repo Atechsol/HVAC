@@ -35,9 +35,26 @@ async def create_user(
     user_dict["created_by"] = str(current_user["_id"])
     user_dict["managed_teams"] = []
     
+    # ✅ ADD MISSING DEFAULTS
+    user_dict["is_active"] = True  # Default to active
+    
     # Set default office hours if not provided
     if not user_dict.get("office_hours"):
         user_dict["office_hours"] = {"start": "09:00", "end": "18:00"}
+    
+    # Set default required_hours if not provided
+    if not user_dict.get("required_hours"):
+        user_dict["required_hours"] = 8.0
+    
+    # Set default base_salary if not provided
+    if not user_dict.get("base_salary"):
+        user_dict["base_salary"] = 0.0
+    
+    # Set team_id and reporting_to to None if not provided
+    if "team_id" not in user_dict:
+        user_dict["team_id"] = None
+    if "reporting_to" not in user_dict:
+        user_dict["reporting_to"] = None
     
     # Insert user
     result = await db.users.insert_one(user_dict)
@@ -67,16 +84,16 @@ async def create_user(
         email=created_user["email"],
         full_name=created_user["full_name"],
         role=created_user["role"],
-        is_active=created_user["is_active"],
+        is_active=created_user.get("is_active", True),  
         office_hours=OfficeHours(**created_user["office_hours"]),
-        required_hours=created_user["required_hours"],
-        base_salary=created_user["base_salary"],
+        required_hours=created_user.get("required_hours", 8.0),
+        base_salary=created_user.get("base_salary", 0.0),
         team_id=created_user.get("team_id"),
         reporting_to=created_user.get("reporting_to"),
         managed_teams=created_user.get("managed_teams", []),
         created_at=created_user["created_at"]
     )
-
+    
 @router.get("/", response_model=List[UserResponse])
 async def get_all_users(
     skip: int = 0,

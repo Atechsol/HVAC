@@ -4,7 +4,7 @@ from schemas.project import (
     ProjectCreate, ProjectUpdate, ProjectResponse, ProjectDetailResponse,
     ProjectStatusUpdate, ProjectDocumentResponse
 )
-from schemas.checkpoint import CheckpointResponse
+from schemas.checkpoint import CheckpointResponse, CheckpointCreate, CheckpointUpdate
 from bson import ObjectId
 from typing import List, Optional
 from datetime import datetime
@@ -223,62 +223,93 @@ async def get_all_projects(
     current_user: dict = Depends(get_current_super_admin),
     db = Depends(get_database)
 ):
-    """Get all projects (CEO sees everything)"""
+    """Get all projects (CEO sees everything) - Optimized with ObjectId conversion"""
     
-    query = {}
-    
+    # Build match query
+    match_query = {}
     if status_filter:
-        query["status"] = status_filter
-    
+        match_query["status"] = status_filter
     if team_id:
-        query["team_id"] = team_id
-    
+        match_query["team_id"] = team_id  # Keep as string for matching
     if team_lead_id:
-        query["assigned_to_team_lead"] = team_lead_id
-    
+        match_query["assigned_to_team_lead"] = team_lead_id  # Keep as string
     if priority:
-        query["priority"] = priority
+        match_query["priority"] = priority
     
-    projects = await db.projects.find(query).sort("created_at", -1).to_list(length=None)
+    # Use aggregation pipeline with string to ObjectId conversion
+    pipeline = [
+        {"$match": match_query},
+        {"$sort": {"created_at": -1}},
+        # Convert string IDs to ObjectIds for lookup
+        {
+            "$addFields": {
+                "team_lead_oid": {"$toObjectId": "$assigned_to_team_lead"},
+                "team_oid": {"$toObjectId": "$team_id"},
+                "creator_oid": {"$toObjectId": "$created_by"}
+            }
+        },
+        {
+            "$lookup": {
+                "from": "users",
+                "localField": "team_lead_oid",  # Use converted ObjectId
+                "foreignField": "_id",
+                "as": "team_lead_info"
+            }
+        },
+        {
+            "$lookup": {
+                "from": "teams",
+                "localField": "team_oid",  # Use converted ObjectId
+                "foreignField": "_id",
+                "as": "team_info"
+            }
+        },
+        {
+            "$lookup": {
+                "from": "users",
+                "localField": "creator_oid",  # Use converted ObjectId
+                "foreignField": "_id",
+                "as": "creator_info"
+            }
+        },
+        {"$unwind": {"path": "$team_lead_info", "preserveNullAndEmptyArrays": True}},
+        {"$unwind": {"path": "$team_info", "preserveNullAndEmptyArrays": True}},
+        {"$unwind": {"path": "$creator_info", "preserveNullAndEmptyArrays": True}}
+    ]
     
-    result = []
-    for project in projects:
-        # Get team lead details
-        team_lead = await get_user_details(project["assigned_to_team_lead"], db)
-        
-        # Get team details
-        team = await get_team_details(project["team_id"], db)
-        
-        # Calculate checkpoint stats
-        total_checkpoints = len(project.get("checkpoints", []))
-        completed_checkpoints = count_completed_checkpoints(project)
-        
-        creator = await get_user_details(project["created_by"], db)
-        
-        result.append(ProjectResponse(
+    projects = await db.projects.aggregate(pipeline).to_list(length=None)
+    
+    # Process results efficiently
+    result = [
+        ProjectResponse(
             id=str(project["_id"]),
             project_name=project["project_name"],
             description=project.get("description"),
             assigned_to_team_lead=project["assigned_to_team_lead"],
-            team_lead_name=team_lead["full_name"] if team_lead else "Unknown",
+            team_lead_name=project.get("team_lead_info", {}).get("full_name", "Unknown"),
             team_id=project["team_id"],
-            team_name=team["team_name"] if team else "Unknown",
+            team_name=project.get("team_info", {}).get("team_name", "Unknown"),
             created_by=project["created_by"],
-            created_by_name=creator["full_name"] if creator else "Unknown",
+            created_by_name=project.get("creator_info", {}).get("full_name", "Unknown"),
             status=project["status"],
             priority=project.get("priority", "medium"),
             progress_percentage=project.get("progress_percentage", 0.0),
             total_tasks=project.get("total_tasks", 0),
             completed_tasks=project.get("completed_tasks", 0),
-            total_checkpoints=total_checkpoints,
-            completed_checkpoints=completed_checkpoints,
+            total_checkpoints=len(project.get("checkpoints", [])),
+            completed_checkpoints=sum(
+                1 for cp in project.get("checkpoints", []) 
+                if cp.get("status") == "completed"
+            ),
             document_count=len(project.get("documents", [])),
             start_date=project.get("start_date"),
             due_date=project.get("due_date"),
             completion_date=project.get("completion_date"),
             created_at=project["created_at"],
             updated_at=project.get("updated_at")
-        ))
+        )
+        for project in projects
+    ]
     
     return result
 
@@ -602,6 +633,287 @@ async def delete_project(
     })
     
     return {"message": "Project cancelled successfully"}
+
+
+# ============= CHECKPOINT MANAGEMENT =============
+
+@router.post("/{project_id}/checkpoints", response_model=CheckpointResponse)
+async def add_checkpoint(
+    project_id: str,
+    checkpoint_data: CheckpointCreate,
+    current_user: dict = Depends(get_current_super_admin),
+    db = Depends(get_database)
+):
+    """Add checkpoint to project (CEO only)"""
+    
+    try:
+        project = await db.projects.find_one({"_id": ObjectId(project_id)})
+    except:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid project ID"
+        )
+    
+    if not project:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Project not found"
+        )
+    
+    # Generate checkpoint ID
+    checkpoint_id = str(uuid.uuid4())
+    
+    # Calculate order (last + 1)
+    existing_checkpoints = project.get("checkpoints", [])
+    order = len(existing_checkpoints) + 1
+    
+    # Create checkpoint
+    new_checkpoint = {
+        "checkpoint_id": checkpoint_id,
+        "name": checkpoint_data.name,
+        "description": checkpoint_data.description,
+        "percentage": checkpoint_data.percentage,
+        "status": "pending",
+        "started_at": None,
+        "completed_at": None,
+        "notes": None,
+        "order": checkpoint_data.order if checkpoint_data.order else order,
+        "target_date": checkpoint_data.target_date,
+        "created_at": datetime.utcnow(),
+        "updated_at": None
+    }
+    
+    # Add checkpoint to project
+    await db.projects.update_one(
+        {"_id": ObjectId(project_id)},
+        {
+            "$push": {"checkpoints": new_checkpoint},
+            "$set": {
+                "updated_at": datetime.utcnow(),
+                "status": "in_progress"  # Update status when first checkpoint is added
+            }
+        }
+    )
+    
+    # Notify Team Lead
+    notification = {
+        "from_user": str(current_user["_id"]),
+        "to_user": project["assigned_to_team_lead"],
+        "content": f"New checkpoint added to project '{project['project_name']}': {checkpoint_data.name}",
+        "project_id": project_id,
+        "is_read": False,
+        "created_at": datetime.utcnow()
+    }
+    await db.messages.insert_one(notification)
+    
+    # Create audit log
+    await db.audit_logs.insert_one({
+        "action_type": "ceo_checkpoint_added",
+        "performed_by": str(current_user["_id"]),
+        "user_role": current_user["role"],
+        "details": {
+            "project_id": project_id,
+            "checkpoint_id": checkpoint_id,
+            "checkpoint_name": checkpoint_data.name
+        },
+        "timestamp": datetime.utcnow()
+    })
+    
+    # Calculate days until due
+    days_until_due = None
+    is_overdue = False
+    if new_checkpoint.get("target_date"):
+        delta = new_checkpoint["target_date"] - datetime.utcnow()
+        days_until_due = delta.days
+        is_overdue = days_until_due < 0
+    
+    return CheckpointResponse(
+        checkpoint_id=checkpoint_id,
+        name=new_checkpoint["name"],
+        description=new_checkpoint["description"],
+        percentage=new_checkpoint["percentage"],
+        status=new_checkpoint["status"],
+        started_at=new_checkpoint["started_at"],
+        completed_at=new_checkpoint["completed_at"],
+        notes=new_checkpoint["notes"],
+        order=new_checkpoint["order"],
+        target_date=new_checkpoint["target_date"],
+        created_at=new_checkpoint["created_at"],
+        updated_at=new_checkpoint["updated_at"],
+        is_overdue=is_overdue,
+        days_until_due=days_until_due
+    )
+
+
+@router.patch("/{project_id}/checkpoints/{checkpoint_id}", response_model=CheckpointResponse)
+async def update_checkpoint(
+    project_id: str,
+    checkpoint_id: str,
+    checkpoint_data: CheckpointUpdate,
+    current_user: dict = Depends(get_current_super_admin),
+    db = Depends(get_database)
+):
+    """Update checkpoint (CEO only)"""
+    
+    try:
+        project = await db.projects.find_one({"_id": ObjectId(project_id)})
+    except:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid project ID"
+        )
+    
+    if not project:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Project not found"
+        )
+    
+    # Find checkpoint
+    checkpoint_index = None
+    checkpoint = None
+    for idx, cp in enumerate(project.get("checkpoints", [])):
+        if cp["checkpoint_id"] == checkpoint_id:
+            checkpoint_index = idx
+            checkpoint = cp
+            break
+    
+    if checkpoint is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Checkpoint not found"
+        )
+    
+    # Update checkpoint fields
+    update_fields = {}
+    if checkpoint_data.name is not None:
+        update_fields[f"checkpoints.{checkpoint_index}.name"] = checkpoint_data.name
+    if checkpoint_data.description is not None:
+        update_fields[f"checkpoints.{checkpoint_index}.description"] = checkpoint_data.description
+    if checkpoint_data.percentage is not None:
+        update_fields[f"checkpoints.{checkpoint_index}.percentage"] = checkpoint_data.percentage
+    if checkpoint_data.target_date is not None:
+        update_fields[f"checkpoints.{checkpoint_index}.target_date"] = checkpoint_data.target_date
+    if checkpoint_data.order is not None:
+        update_fields[f"checkpoints.{checkpoint_index}.order"] = checkpoint_data.order
+    if checkpoint_data.notes is not None:
+        update_fields[f"checkpoints.{checkpoint_index}.notes"] = checkpoint_data.notes
+    
+    if update_fields:
+        update_fields[f"checkpoints.{checkpoint_index}.updated_at"] = datetime.utcnow()
+        update_fields["updated_at"] = datetime.utcnow()
+        
+        await db.projects.update_one(
+            {"_id": ObjectId(project_id)},
+            {"$set": update_fields}
+        )
+        
+        # Create audit log
+        await db.audit_logs.insert_one({
+            "action_type": "ceo_checkpoint_updated",
+            "performed_by": str(current_user["_id"]),
+            "user_role": current_user["role"],
+            "details": {
+                "project_id": project_id,
+                "checkpoint_id": checkpoint_id,
+                "updated_fields": list(update_fields.keys())
+            },
+            "timestamp": datetime.utcnow()
+        })
+    
+    # Get updated project
+    updated_project = await db.projects.find_one({"_id": ObjectId(project_id)})
+    updated_checkpoint = None
+    for cp in updated_project["checkpoints"]:
+        if cp["checkpoint_id"] == checkpoint_id:
+            updated_checkpoint = cp
+            break
+    
+    # Calculate days until due
+    days_until_due = None
+    is_overdue = False
+    if updated_checkpoint.get("target_date"):
+        delta = updated_checkpoint["target_date"] - datetime.utcnow()
+        days_until_due = delta.days
+        is_overdue = days_until_due < 0 and updated_checkpoint["status"] != "completed"
+    
+    return CheckpointResponse(
+        checkpoint_id=updated_checkpoint["checkpoint_id"],
+        name=updated_checkpoint["name"],
+        description=updated_checkpoint.get("description"),
+        percentage=updated_checkpoint["percentage"],
+        status=updated_checkpoint["status"],
+        started_at=updated_checkpoint.get("started_at"),
+        completed_at=updated_checkpoint.get("completed_at"),
+        notes=updated_checkpoint.get("notes"),
+        order=updated_checkpoint.get("order", 1),
+        target_date=updated_checkpoint.get("target_date"),
+        created_at=updated_checkpoint["created_at"],
+        updated_at=updated_checkpoint.get("updated_at"),
+        is_overdue=is_overdue,
+        days_until_due=days_until_due
+    )
+
+
+@router.delete("/{project_id}/checkpoints/{checkpoint_id}")
+async def delete_checkpoint(
+    project_id: str,
+    checkpoint_id: str,
+    current_user: dict = Depends(get_current_super_admin),
+    db = Depends(get_database)
+):
+    """Delete checkpoint (CEO only)"""
+    
+    try:
+        project = await db.projects.find_one({"_id": ObjectId(project_id)})
+    except:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid project ID"
+        )
+    
+    if not project:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Project not found"
+        )
+    
+    # Find checkpoint
+    checkpoint = None
+    for cp in project.get("checkpoints", []):
+        if cp["checkpoint_id"] == checkpoint_id:
+            checkpoint = cp
+            break
+    
+    if not checkpoint:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Checkpoint not found"
+        )
+    
+    # Remove checkpoint
+    await db.projects.update_one(
+        {"_id": ObjectId(project_id)},
+        {
+            "$pull": {"checkpoints": {"checkpoint_id": checkpoint_id}},
+            "$set": {"updated_at": datetime.utcnow()}
+        }
+    )
+    
+    # Create audit log
+    await db.audit_logs.insert_one({
+        "action_type": "ceo_checkpoint_deleted",
+        "performed_by": str(current_user["_id"]),
+        "user_role": current_user["role"],
+        "details": {
+            "project_id": project_id,
+            "checkpoint_id": checkpoint_id,
+            "checkpoint_name": checkpoint["name"]
+        },
+        "timestamp": datetime.utcnow()
+    })
+    
+    return {"message": "Checkpoint deleted successfully"}
 
 # ============= DOCUMENT MANAGEMENT =============
 
