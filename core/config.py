@@ -1,4 +1,5 @@
 import os
+from typing import Optional
 from pydantic_settings import BaseSettings
 from typing import List
 
@@ -25,9 +26,13 @@ class Settings(BaseSettings):
         """Convert comma-separated CORS origins to list"""
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",")]
     
+    ADMIN_EMAIL: Optional[str] = "admin@worknext.com"
+    ADMIN_PASSWORD: Optional[str] = "password123"
+    ADMIN_NAME: Optional[str] = "System Administrator"
+    
     class Config:
         env_file = ".env"
         case_sensitive = False
         extra = "ignore"
-
+    
 settings = Settings()

@@ -615,31 +615,35 @@ async def get_leave_dashboard_overview(
     pending_count = await db.leave_requests.count_documents({"status": "recommended"})
     
     # Approved leaves (current and upcoming)
-    today = date.today()
+    today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
+    today_end = datetime.now().replace(hour=23, minute=59, second=59, microsecond=999999)
+    
     current_leaves = await db.leave_requests.count_documents({
         "status": "approved",
-        "start_date": {"$lte": today},
+        "start_date": {"$lte": today_end},
         "end_date": {"$gte": today}
     })
     
     upcoming_leaves = await db.leave_requests.count_documents({
         "status": "approved",
-        "start_date": {"$gt": today}
+        "start_date": {"$gt": today_end}
     })
     
     # Statistics
+    year_start = datetime(datetime.now().year, 1, 1)
+    
     total_requests_this_year = await db.leave_requests.count_documents({
-        "created_at": {"$gte": datetime(datetime.now().year, 1, 1)}
+        "created_at": {"$gte": year_start}
     })
     
     approved_this_year = await db.leave_requests.count_documents({
         "status": "approved",
-        "created_at": {"$gte": datetime(datetime.now().year, 1, 1)}
+        "created_at": {"$gte": year_start}
     })
     
     rejected_this_year = await db.leave_requests.count_documents({
         "status": "rejected",
-        "created_at": {"$gte": datetime(datetime.now().year, 1, 1)}
+        "created_at": {"$gte": year_start}
     })
     
     # Approval rate
