@@ -1,7 +1,6 @@
 import os
-from typing import Optional
 from pydantic_settings import BaseSettings
-from typing import List
+from typing import List, Optional
 
 class Settings(BaseSettings):
     # MongoDB Configuration
@@ -21,18 +20,19 @@ class Settings(BaseSettings):
     HOST: str = "0.0.0.0"
     PORT: int = 8000
     
+    # Admin Seed Configuration (from environment only)
+    ADMIN_EMAIL: Optional[str] = None
+    ADMIN_PASSWORD: Optional[str] = None
+    ADMIN_NAME: Optional[str] = None
+    
     @property
     def cors_origins_list(self) -> List[str]:
         """Convert comma-separated CORS origins to list"""
         return [origin.strip() for origin in self.CORS_ORIGINS.split(",")]
     
-    ADMIN_EMAIL: Optional[str] = "admin@worknext.com"
-    ADMIN_PASSWORD: Optional[str] = "password123"
-    ADMIN_NAME: Optional[str] = "System Administrator"
-    
     class Config:
         env_file = ".env"
         case_sensitive = False
         extra = "ignore"
-    
+
 settings = Settings()
