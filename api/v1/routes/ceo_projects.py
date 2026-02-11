@@ -77,7 +77,7 @@ def get_file_type(filename: str) -> str:
 
 # ============= PROJECT CRUD =============
 
-@router.post("/", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
+@router.post("", response_model=ProjectResponse, status_code=status.HTTP_201_CREATED)
 async def create_project(
     project_data: ProjectCreate,
     current_user: dict = Depends(get_current_super_admin),
@@ -214,7 +214,7 @@ async def create_project(
         updated_at=new_project["updated_at"]
     )
 
-@router.get("/", response_model=List[ProjectResponse])
+@router.get("", response_model=List[ProjectResponse])
 async def get_all_projects(
     status_filter: Optional[str] = None,
     team_id: Optional[str] = None,
