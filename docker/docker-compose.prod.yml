@@ -61,4 +61,6 @@ services:
         condition: service_completed_successfully
     command: ["uv", "run", "seed_users.py"]
     restart: "no"
+
+volumes:
   mongo-data:
