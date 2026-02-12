@@ -1,7 +1,8 @@
-# Environment files
+# Secrets
 .env
 .env.local
 .env.production
+mongodb.key
 
 # SSL certificates
 ssl/
