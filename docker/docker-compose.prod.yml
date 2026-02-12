@@ -43,16 +43,25 @@ services:
   mongo-init:
     container_name: worknext-mongo-init
     image: mongo:6
+    env_file:
+      - ../.env
     depends_on:
       mongo:
         condition: service_healthy
     entrypoint: >
       bash -c "
       mongosh --host mongo --username $${MONGO_ROOT_USER} --password $${MONGO_ROOT_PASSWORD} --authenticationDatabase admin --eval '
-      rs.initiate({
-        _id: \"rs0\",
-        members: [{ _id: 0, host: \"mongo:27017\" }]
-      })'
+      try {
+        if (rs.status().ok) {
+          print(\"Replica set already initialized\");
+        }
+      } catch (e) {
+        rs.initiate({
+          _id: \"rs0\",
+          members: [{ _id: 0, host: \"mongo:27017\" }]
+        });
+      }
+      '
       "
 
   seed-users:
