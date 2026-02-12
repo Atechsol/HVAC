@@ -1,14 +1,18 @@
-// MongoDB initialization script
-db = db.getSiblingDB('worknext');
+// MongoDB initialization script using environment variables
+const dbName = process.env.MONGO_INITDB_DATABASE || 'worknext';
+const appUser = process.env.MONGO_APP_USER || 'appuser';
+const appPass = process.env.MONGO_APP_PASSWORD || 'apppass123';
+
+db = db.getSiblingDB(dbName);
 
 // Create application user
 db.createUser({
-  user: 'appuser',
-  pwd: 'apppass123',
+  user: appUser,
+  pwd: appPass,
   roles: [
     {
       role: 'readWrite',
-      db: 'worknext'
+      db: dbName
     }
   ]
 });
