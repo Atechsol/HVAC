@@ -8,6 +8,8 @@ from schemas.attendance import (
 from bson import ObjectId
 from typing import List, Optional
 from datetime import datetime, timedelta
+from websocket.agent_websocket_manager import agent_manager
+from services.attendance_service import AttendanceService
 
 router = APIRouter(prefix="/attendance", tags=["Attendance"])
 
@@ -34,7 +36,7 @@ def calculate_hours(login_time: datetime, logout_time: datetime) -> float:
     total_seconds = int(time_diff.total_seconds())
     return round(total_seconds / 3600, 2)
 
-# ============= CHECK-IN/CHECK-OUT ENDPOINTS =============
+# ============= UPDATED CHECK-IN ENDPOINT =============
 
 @router.post("/check-in", response_model=AttendanceResponse)
 async def check_in(
@@ -45,58 +47,37 @@ async def check_in(
     Employee checks in to start work day
     Creates attendance record with active status
     """
-    today = datetime.utcnow().strftime("%Y-%m-%d")
+    service = AttendanceService(db)
     
-    # Check if already checked in today
-    existing_attendance = await db.attendance.find_one({
-        "user_id": str(current_user["_id"]),
-        "date": today,
-        "status": "active"
-    })
+    success, attendance_data, error = await service.check_in(
+        user_id=str(current_user["_id"]),
+        user_email=current_user.get("email", ""),
+        user_full_name=current_user.get("full_name", ""),
+        user_role=current_user.get("role", "employee"),
+        source="desktop_app"  # Always desktop_app
+    )
     
-    if existing_attendance:
+    if not success:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Already checked in today"
+            detail=error
         )
     
-    # Create attendance record
-    attendance = {
-        "user_id": str(current_user["_id"]),
-        "login_time": datetime.utcnow(),
-        "logout_time": None,
-        "total_hours": None,
-        "date": today,
-        "status": "active",
-        "notes": None
-    }
-    
-    result = await db.attendance.insert_one(attendance)
-    
-    # Create audit log
-    await db.audit_logs.insert_one({
-        "action_type": "check_in",
-        "performed_by": str(current_user["_id"]),
-        "user_role": current_user["role"],
-        "details": {
-            "attendance_id": str(result.inserted_id),
-            "login_time": attendance["login_time"].isoformat()
-        },
-        "timestamp": datetime.utcnow()
-    })
-    
     return AttendanceResponse(
-        id=str(result.inserted_id),
-        user_id=str(current_user["_id"]),
+        id=str(attendance_data["_id"]),
+        user_id=attendance_data["user_id"],
         user_name=current_user.get("full_name"),
         user_email=current_user.get("email"),
-        login_time=attendance["login_time"],
+        login_time=attendance_data["login_time"],
         logout_time=None,
         total_hours=None,
-        date=today,
-        status="active",
+        date=attendance_data["date"],
+        status=attendance_data["status"],
         notes=None
     )
+
+
+# ============= UPDATED CHECK-OUT ENDPOINT =============
 
 @router.post("/check-out", response_model=AttendanceResponse)
 async def check_out(
@@ -108,67 +89,36 @@ async def check_out(
     Employee checks out to end work day
     Calculates total hours and marks as completed
     """
-    today = datetime.utcnow().strftime("%Y-%m-%d")
+    service = AttendanceService(db)
     
-    # Find active attendance
-    attendance = await db.attendance.find_one({
-        "user_id": str(current_user["_id"]),
-        "date": today,
-        "status": "active"
-    })
-    
-    if not attendance:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="No active check-in found for today"
-        )
-    
-    logout_time = datetime.utcnow()
-    login_time = attendance["login_time"]
-    
-    # Calculate hours
-    total_hours = calculate_hours(login_time, logout_time)
-    
-    # Update attendance
-    update_data = {
-        "logout_time": logout_time,
-        "total_hours": total_hours,
-        "status": "completed"
-    }
-    
-    if checkout_data.notes:
-        update_data["notes"] = checkout_data.notes
-    
-    await db.attendance.update_one(
-        {"_id": attendance["_id"]},
-        {"$set": update_data}
-    )
-    
-    # Create audit log
-    await db.audit_logs.insert_one({
-        "action_type": "check_out",
-        "performed_by": str(current_user["_id"]),
-        "user_role": current_user["role"],
-        "details": {
-            "attendance_id": str(attendance["_id"]),
-            "logout_time": logout_time.isoformat(),
-            "total_hours": total_hours
-        },
-        "timestamp": datetime.utcnow()
-    })
-    
-    return AttendanceResponse(
-        id=str(attendance["_id"]),
+    success, attendance_data, error = await service.check_out(
         user_id=str(current_user["_id"]),
-        user_name=current_user.get("full_name"),
-        user_email=current_user.get("email"),
-        login_time=login_time,
-        logout_time=logout_time,
-        total_hours=total_hours,
-        date=today,
-        status="completed",
+        user_email=current_user.get("email", ""),
+        user_role=current_user.get("role", "employee"),
         notes=checkout_data.notes
     )
+    
+    if not success:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=error
+        )
+    
+    return AttendanceResponse(
+        id=str(attendance_data["_id"]),
+        user_id=attendance_data["user_id"],
+        user_name=current_user.get("full_name"),
+        user_email=current_user.get("email"),
+        login_time=attendance_data["login_time"],
+        logout_time=attendance_data["logout_time"],
+        total_hours=attendance_data["total_hours"],
+        date=attendance_data["date"],
+        status=attendance_data["status"],
+        notes=checkout_data.notes
+    )
+
+
+# ============= UPDATED STATUS ENDPOINT =============
 
 @router.get("/status", response_model=AttendanceStatusResponse)
 async def get_status(
@@ -179,52 +129,42 @@ async def get_status(
     Get current attendance status for user
     Shows if checked in and today's total hours
     """
-    today = datetime.utcnow().strftime("%Y-%m-%d")
+    service = AttendanceService(db)
     
-    # Find active session
-    active_session = await db.attendance.find_one({
-        "user_id": str(current_user["_id"]),
-        "date": today,
-        "status": "active"
-    })
+    success, status_data, error = await service.get_status(
+        user_id=str(current_user["_id"])
+    )
     
-    # Calculate today's completed hours
-    completed_sessions = await db.attendance.find({
-        "user_id": str(current_user["_id"]),
-        "date": today,
-        "status": "completed"
-    }).to_list(length=100)
+    if not success:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=error
+        )
     
-    today_total = sum(session.get("total_hours", 0) or 0 for session in completed_sessions)
-    
-    # Add current session time if active
-    if active_session:
-        current_time = datetime.utcnow()
-        login_time = active_session["login_time"]
-        current_hours = calculate_hours(login_time, current_time)
-        today_total += current_hours
-        
+    # Build response
+    current_session_response = None
+    if status_data["current_session"]:
+        sess = status_data["current_session"]
         current_session_response = AttendanceResponse(
-            id=str(active_session["_id"]),
+            id=sess["id"],
             user_id=str(current_user["_id"]),
             user_name=current_user.get("full_name"),
             user_email=current_user.get("email"),
-            login_time=login_time,
+            login_time=sess["login_time"],
             logout_time=None,
-            total_hours=current_hours,
-            date=today,
+            total_hours=sess["current_hours"],
+            date=status_data["date"],
             status="active",
             notes=None
         )
-    else:
-        current_session_response = None
     
     return AttendanceStatusResponse(
-        is_checked_in=bool(active_session),
+        is_checked_in=status_data["is_checked_in"],
         current_session=current_session_response,
-        today_total_hours=round(today_total, 2),
-        date=today
+        today_total_hours=status_data["today_total_hours"],
+        date=status_data["date"]
     )
+
 
 @router.get("/today", response_model=List[AttendanceResponse])
 async def get_today_attendance(
@@ -501,3 +441,30 @@ async def get_all_attendance(
         ))
     
     return result
+# ============= AGENT STATUS ENDPOINT =============
+
+@router.get("/agent-status")
+async def get_agent_status(
+    current_user: dict = Depends(get_current_user),
+    db = Depends(get_database)
+):
+    """
+    Check if desktop agent is online for current user
+    Used by frontend before allowing check-in
+    """
+    employee_id = str(current_user["_id"])
+    is_online = agent_manager.is_agent_online(employee_id)
+    
+    agent_info = None
+    if is_online:
+        agent_info = agent_manager.get_agent_info(employee_id)
+    
+    return {
+        "employee_id": employee_id,
+        "employee_email": current_user.get("email"),
+        "agent_online": is_online,
+        "agent_info": agent_info,
+        "message": "Agent is connected and ready" if is_online else "Agent is offline - please start the desktop application"
+    }
+    
+    
