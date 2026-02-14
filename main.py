@@ -16,6 +16,7 @@ from api.v1.routes import team_lead_tasks, employee_tasks
 from api.v1.routes import employee_leave, team_lead_leave, ceo_leave
 from api.v1.routes import activity, performance
 from api.v1.routes import messages, notes
+from api.v1.routes import agent_websocket
 
 # Lifespan context manager for startup/shutdown events
 @asynccontextmanager
@@ -76,6 +77,7 @@ app.include_router(activity.router, prefix="/api/v1")
 app.include_router(performance.router, prefix="/api/v1")
 app.include_router(messages.router, prefix="/api/v1")  
 app.include_router(notes.router, prefix="/api/v1")
+app.include_router(agent_websocket.router, prefix="/api/v1")
 
 # Health check endpoints
 @app.get("/")
