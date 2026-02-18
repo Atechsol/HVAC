@@ -24,15 +24,10 @@ from schemas.activity import (
 )
 from utils.timezone import (
     now_ist,
-    now_utc,
     get_ist_date_string,
     parse_ist_datetime,
     ist_to_mongodb,
-    mongodb_to_ist,
-    get_day_start_ist,
-    get_day_end_ist,
-    is_same_day_ist,
-    to_ist_string
+    mongodb_to_ist
 )
 
 logger = logging.getLogger(__name__)

@@ -5,6 +5,7 @@ from bson import ObjectId
 from typing import List, Optional
 from datetime import datetime
 import uuid
+from utils.timezone import now_ist, get_ist_date_string, parse_ist_datetime
 
 router = APIRouter(prefix="/team-lead/tasks", tags=["Team Lead - Tasks"])
 
@@ -72,7 +73,7 @@ async def update_project_task_counts(project_id: str, db):
             "$set": {
                 "total_tasks": total_tasks,
                 "completed_tasks": completed_tasks,
-                "updated_at": datetime.now()
+                "updated_at": now_ist()
             }
         }
     )
@@ -137,7 +138,7 @@ async def create_task(
         "status": "assigned",
         "due_date": task_data.due_date,
         "priority": task_data.priority,
-        "created_at": datetime.now(),
+        "created_at": now_ist(),
         "started_at": None,
         "submitted_at": None,
         "completed_at": None,
@@ -162,7 +163,7 @@ async def create_task(
         "task_id": task_id,
         "project_id": task_data.project_id,
         "is_read": False,
-        "created_at": datetime.now()
+        "created_at": now_ist()
     }
     await db.messages.insert_one(notification)
     
@@ -177,7 +178,7 @@ async def create_task(
             "assigned_to": task_data.assigned_to,
             "project_id": task_data.project_id
         },
-        "timestamp": datetime.now()
+        "timestamp": now_ist()
     })
     
     # Get checkpoint name if exists
@@ -265,7 +266,7 @@ async def get_team_lead_tasks(
         is_overdue = False
         days_until_due = None
         if task.get("due_date") and task["status"] not in ["completed"]:
-            delta = task["due_date"] - datetime.now()
+            delta = task["due_date"] - now_ist()
             days_until_due = delta.days
             is_overdue = days_until_due < 0
         
@@ -402,7 +403,7 @@ async def get_task_details(
     is_overdue = False
     days_until_due = None
     if task.get("due_date") and task["status"] not in ["completed"]:
-        delta = task["due_date"] - datetime.now()
+        delta = task["due_date"] - now_ist()
         days_until_due = delta.days
         is_overdue = days_until_due < 0
     
@@ -504,7 +505,7 @@ async def update_task(
         update_data["priority"] = task_data.priority
     
     if update_data:
-        update_data["updated_at"] = datetime.now()
+        update_data["updated_at"] = now_ist()
         await db.tasks.update_one(
             {"_id": ObjectId(task_id)},
             {"$set": update_data}
@@ -519,7 +520,7 @@ async def update_task(
                 "task_id": task_id,
                 "updated_fields": list(update_data.keys())
             },
-            "timestamp": datetime.now()
+            "timestamp": now_ist()
         })
     
     # Get updated task
@@ -601,12 +602,12 @@ async def review_task(
         "status": review_data.status,
         "review_notes": review_data.review_notes,
         "reviewed_by": str(current_user["_id"]),
-        "reviewed_at": datetime.now(),
-        "updated_at": datetime.now()
+        "reviewed_at": now_ist(),
+        "updated_at": now_ist()
     }
     
     if review_data.status == "completed":
-        update_data["completed_at"] = datetime.now()
+        update_data["completed_at"] = now_ist()
     
     await db.tasks.update_one(
         {"_id": ObjectId(task_id)},
@@ -632,7 +633,7 @@ async def review_task(
         "task_id": task_id,
         "project_id": task["project_id"],
         "is_read": False,
-        "created_at": datetime.now()
+        "created_at": now_ist()
     }
     await db.messages.insert_one(notification)
     
@@ -646,7 +647,7 @@ async def review_task(
             "review_status": review_data.status,
             "has_notes": review_data.review_notes is not None
         },
-        "timestamp": datetime.now()
+        "timestamp": now_ist()
     })
     
     # Get updated task
@@ -744,7 +745,7 @@ async def delete_task(
             "task_title": task["title"],
             "project_id": task["project_id"]
         },
-        "timestamp": datetime.now()
+        "timestamp": now_ist()
     })
     
     return {"message": "Task deleted successfully"}

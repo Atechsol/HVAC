@@ -7,6 +7,7 @@ from schemas.leave_request import (
 from bson import ObjectId
 from typing import List, Optional
 from datetime import datetime, date
+from utils.timezone import now_ist, get_ist_date_string, parse_ist_datetime
 
 router = APIRouter(prefix="/team-lead/leave", tags=["Team Lead - Leave"])
 
@@ -346,10 +347,10 @@ async def recommend_leave_request(
     update_data = {
         "team_lead_recommendation": recommendation_data.recommendation,
         "team_lead_notes": recommendation_data.notes,
-        "team_lead_reviewed_at": datetime.now(),
+        "team_lead_reviewed_at": now_ist(),
         "team_capacity_impact": team_capacity_impact,
         "status": "recommended",  # Move to next stage
-        "updated_at": datetime.now()
+        "updated_at": now_ist()
     }
     
     await db.leave_requests.update_one(
@@ -373,7 +374,7 @@ async def recommend_leave_request(
         "content": f"Leave request forwarded by {current_user['full_name']}\nEmployee: {employee['full_name'] if employee else 'Unknown'}\nRecommendation: {recommendation_text}\nType: {request['leave_type'].title()}\nDates: {request['start_date']} to {request['end_date']}\nDays: {request['total_days']}\nTeam Impact: {team_capacity_impact}\nNotes: {recommendation_data.notes or 'None'}",
         "leave_request_id": request_id,
         "is_read": False,
-        "created_at": datetime.now()
+        "created_at": now_ist()
     }
     await db.messages.insert_one(notification)
     
@@ -384,7 +385,7 @@ async def recommend_leave_request(
         "content": f"Your leave request has been reviewed by Team Lead\nRecommendation: {recommendation_text}\nForwarded to CEO for final approval",
         "leave_request_id": request_id,
         "is_read": False,
-        "created_at": datetime.now()
+        "created_at": now_ist()
     }
     await db.messages.insert_one(employee_notification)
     
@@ -398,7 +399,7 @@ async def recommend_leave_request(
             "recommendation": recommendation_data.recommendation,
             "team_capacity_impact": team_capacity_impact
         },
-        "timestamp": datetime.now()
+        "timestamp": now_ist()
     })
     
     # Get updated request
@@ -522,7 +523,7 @@ async def get_team_members_leave_balance(
         all_members.extend(team.get("members", []))
     
     # Get balances
-    year = datetime.now().year
+    year = now_ist().year
     result = []
     
     for member_id in all_members:

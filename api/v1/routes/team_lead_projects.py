@@ -9,6 +9,7 @@ from bson import ObjectId
 from typing import List, Optional
 from datetime import datetime
 import uuid
+from utils.timezone import now_ist, get_ist_date_string, parse_ist_datetime
 
 router = APIRouter(prefix="/team-lead/projects", tags=["Team Lead - Projects"])
 
@@ -164,7 +165,7 @@ async def get_team_lead_project_details(
         days_until_due = None
         is_overdue = False
         if cp.get("target_date"):
-            delta = cp["target_date"] - datetime.now()
+            delta = cp["target_date"] - now_ist()
             days_until_due = delta.days
             is_overdue = days_until_due < 0 and cp["status"] != "completed"
         
@@ -288,7 +289,7 @@ async def create_checkpoints_bulk(
             "notes": None,
             "order": cp_data.order,
             "target_date": cp_data.target_date,
-            "created_at": datetime.now(),
+            "created_at": now_ist(),
             "updated_at": None
         }
         new_checkpoints.append(checkpoint)
@@ -300,7 +301,7 @@ async def create_checkpoints_bulk(
             "$set": {
                 "checkpoints": new_checkpoints,
                 "status": "in_progress",  # Move from "assigned" to "in_progress"
-                "updated_at": datetime.now()
+                "updated_at": now_ist()
             }
         }
     )
@@ -312,7 +313,7 @@ async def create_checkpoints_bulk(
         "content": f"Checkpoints created for project: {project['project_name']}\n{len(new_checkpoints)} milestones defined.",
         "project_id": project_id,
         "is_read": False,
-        "created_at": datetime.now()
+        "created_at": now_ist()
     }
     await db.messages.insert_one(notification)
     
@@ -326,7 +327,7 @@ async def create_checkpoints_bulk(
             "checkpoint_count": len(new_checkpoints),
             "total_percentage": sum(cp["percentage"] for cp in new_checkpoints)
         },
-        "timestamp": datetime.now()
+        "timestamp": now_ist()
     })
     
     # Return created checkpoints
@@ -404,7 +405,7 @@ async def create_single_checkpoint(
         "notes": None,
         "order": checkpoint_data.order,
         "target_date": checkpoint_data.target_date,
-        "created_at": datetime.now(),
+        "created_at": now_ist(),
         "updated_at": None
     }
     
@@ -413,7 +414,7 @@ async def create_single_checkpoint(
         {"_id": ObjectId(project_id)},
         {
             "$push": {"checkpoints": new_checkpoint},
-            "$set": {"updated_at": datetime.now()}
+            "$set": {"updated_at": now_ist()}
         }
     )
     
@@ -428,7 +429,7 @@ async def create_single_checkpoint(
             "checkpoint_name": checkpoint_data.name,
             "percentage": checkpoint_data.percentage
         },
-        "timestamp": datetime.now()
+        "timestamp": now_ist()
     })
     
     return CheckpointResponse(
@@ -481,7 +482,7 @@ async def get_project_checkpoints(
         days_until_due = None
         is_overdue = False
         if cp.get("target_date"):
-            delta = cp["target_date"] - datetime.now()
+            delta = cp["target_date"] - now_ist()
             days_until_due = delta.days
             is_overdue = days_until_due < 0 and cp["status"] != "completed"
         
@@ -583,8 +584,8 @@ async def update_checkpoint(
         update_fields[f"checkpoints.{checkpoint_index}.notes"] = checkpoint_data.notes
     
     if update_fields:
-        update_fields[f"checkpoints.{checkpoint_index}.updated_at"] = datetime.now()
-        update_fields["updated_at"] = datetime.now()
+        update_fields[f"checkpoints.{checkpoint_index}.updated_at"] = now_ist()
+        update_fields["updated_at"] = now_ist()
         
         await db.projects.update_one(
             {"_id": ObjectId(project_id)},
@@ -601,7 +602,7 @@ async def update_checkpoint(
                 "checkpoint_id": checkpoint_id,
                 "updated_fields": list(update_fields.keys())
             },
-            "timestamp": datetime.now()
+            "timestamp": now_ist()
         })
     
     # Get updated project
@@ -679,7 +680,7 @@ async def update_checkpoint_status(
     # Update status with timestamps
     update_fields = {
         f"checkpoints.{checkpoint_index}.status": status_data.status,
-        f"checkpoints.{checkpoint_index}.updated_at": datetime.now()
+        f"checkpoints.{checkpoint_index}.updated_at": now_ist()
     }
     
     if status_data.notes:
@@ -687,10 +688,10 @@ async def update_checkpoint_status(
     
     # Set timestamps based on status
     if status_data.status == "in_progress" and not checkpoint.get("started_at"):
-        update_fields[f"checkpoints.{checkpoint_index}.started_at"] = datetime.now()
+        update_fields[f"checkpoints.{checkpoint_index}.started_at"] = now_ist()
     
     if status_data.status == "completed" and not checkpoint.get("completed_at"):
-        update_fields[f"checkpoints.{checkpoint_index}.completed_at"] = datetime.now()
+        update_fields[f"checkpoints.{checkpoint_index}.completed_at"] = now_ist()
     
     # Apply update
     await db.projects.update_one(
@@ -707,7 +708,7 @@ async def update_checkpoint_status(
     # Update project progress
     await db.projects.update_one(
         {"_id": ObjectId(project_id)},
-        {"$set": {"progress_percentage": new_progress, "updated_at": datetime.now()}}
+        {"$set": {"progress_percentage": new_progress, "updated_at": now_ist()}}
     )
     
     # If checkpoint completed, notify CEO
@@ -718,7 +719,7 @@ async def update_checkpoint_status(
             "content": f"Checkpoint completed: {checkpoint['name']}\nProject: {project['project_name']}\nProgress: {new_progress}%",
             "project_id": project_id,
             "is_read": False,
-            "created_at": datetime.now()
+            "created_at": now_ist()
         }
         await db.messages.insert_one(notification)
         
@@ -731,8 +732,8 @@ async def update_checkpoint_status(
                 {
                     "$set": {
                         "status": "completed",
-                        "completion_date": datetime.now(),
-                        "updated_at": datetime.now()
+                        "completion_date": now_ist(),
+                        "updated_at": now_ist()
                     }
                 }
             )
@@ -744,7 +745,7 @@ async def update_checkpoint_status(
                 "content": f"🎉 Project COMPLETED: {project['project_name']}\nAll checkpoints have been completed!",
                 "project_id": project_id,
                 "is_read": False,
-                "created_at": datetime.now()
+                "created_at": now_ist()
             }
             await db.messages.insert_one(completion_notification)
     
@@ -760,7 +761,7 @@ async def update_checkpoint_status(
             "new_status": status_data.status,
             "new_progress": new_progress
         },
-        "timestamp": datetime.now()
+        "timestamp": now_ist()
     })
     
     # Get final updated checkpoint
@@ -837,7 +838,7 @@ async def delete_checkpoint(
         {"_id": ObjectId(project_id)},
         {
             "$pull": {"checkpoints": {"checkpoint_id": checkpoint_id}},
-            "$set": {"updated_at": datetime.now()}
+            "$set": {"updated_at": now_ist()}
         }
     )
     
@@ -861,7 +862,7 @@ async def delete_checkpoint(
             "checkpoint_name": checkpoint["name"],
             "percentage": checkpoint["percentage"]
         },
-        "timestamp": datetime.now()
+        "timestamp": now_ist()
     })
     
     return {
@@ -941,7 +942,7 @@ async def get_team_lead_project_stats(
     # Days until due
     days_until_due = None
     if project.get("due_date"):
-        delta = project["due_date"] - datetime.now()
+        delta = project["due_date"] - now_ist()
         days_until_due = delta.days
     
     # Project duration
@@ -950,7 +951,7 @@ async def get_team_lead_project_stats(
         if project.get("completion_date"):
             delta = project["completion_date"] - project["start_date"]
         else:
-            delta = datetime.now() - project["start_date"]
+            delta = now_ist() - project["start_date"]
         project_duration_days = delta.days
     
     return {

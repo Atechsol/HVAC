@@ -1,6 +1,7 @@
 from pydantic import BaseModel
 from typing import Optional, List
 from datetime import datetime
+from utils.timezone import now_ist, get_ist_date_string, parse_ist_datetime
 
 class Task(BaseModel):
     """
@@ -23,7 +24,7 @@ class Task(BaseModel):
     
     # Dates
     due_date: Optional[datetime] = None
-    created_at: datetime = datetime.now()
+    created_at: datetime = now_ist()
     started_at: Optional[datetime] = None  # When employee starts
     submitted_at: Optional[datetime] = None  # When employee submits for review
     completed_at: Optional[datetime] = None  # When team lead approves

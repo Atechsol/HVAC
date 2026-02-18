@@ -4,6 +4,7 @@ from schemas.leave_request import LeaveRequestCreate, LeaveRequestResponse, Leav
 from bson import ObjectId
 from typing import List, Optional
 from datetime import datetime, date, timedelta
+from utils.timezone import now_ist, get_ist_date_string, parse_ist_datetime
 
 router = APIRouter(prefix="/employee/leave", tags=["Employee - Leave"])
 
@@ -52,7 +53,7 @@ async def get_or_create_leave_balance(user_id: str, year: int, db):
             "personal_used": 0.0,
             "personal_remaining": 5.0,
             "emergency_used": 0.0,
-            "created_at": datetime.now(),
+            "created_at": now_ist(),
             "updated_at": None
         }
         result = await db.leave_balances.insert_one(new_balance)
@@ -62,7 +63,7 @@ async def get_or_create_leave_balance(user_id: str, year: int, db):
 
 async def check_leave_balance(user_id: str, leave_type: str, days: float, db) -> tuple[bool, str]:
     """Check if user has sufficient leave balance"""
-    year = datetime.now().year
+    year = now_ist().year
     balance = await get_or_create_leave_balance(user_id, year, db)
     
     if leave_type == "vacation":
@@ -103,7 +104,7 @@ async def count_conflicting_tasks(user_id: str, start_date: date, end_date: date
 
 async def update_leave_balance(user_id: str, leave_type: str, days: float, operation: str, db):
     """Update leave balance (add or subtract days)"""
-    year = datetime.now().year
+    year = now_ist().year
     balance = await get_or_create_leave_balance(user_id, year, db)
     
     if operation == "deduct":
@@ -115,7 +116,7 @@ async def update_leave_balance(user_id: str, leave_type: str, days: float, opera
                 {"$set": {
                     "vacation_used": new_used,
                     "vacation_remaining": new_remaining,
-                    "updated_at": datetime.now()
+                    "updated_at": now_ist()
                 }}
             )
         elif leave_type == "sick":
@@ -126,7 +127,7 @@ async def update_leave_balance(user_id: str, leave_type: str, days: float, opera
                 {"$set": {
                     "sick_used": new_used,
                     "sick_remaining": new_remaining,
-                    "updated_at": datetime.now()
+                    "updated_at": now_ist()
                 }}
             )
         elif leave_type == "personal":
@@ -137,7 +138,7 @@ async def update_leave_balance(user_id: str, leave_type: str, days: float, opera
                 {"$set": {
                     "personal_used": new_used,
                     "personal_remaining": new_remaining,
-                    "updated_at": datetime.now()
+                    "updated_at": now_ist()
                 }}
             )
         elif leave_type == "emergency":
@@ -146,7 +147,7 @@ async def update_leave_balance(user_id: str, leave_type: str, days: float, opera
                 {"_id": balance["_id"]},
                 {"$set": {
                     "emergency_used": new_used,
-                    "updated_at": datetime.now()
+                    "updated_at": now_ist()
                 }}
             )
     elif operation == "restore":
@@ -159,7 +160,7 @@ async def update_leave_balance(user_id: str, leave_type: str, days: float, opera
                 {"$set": {
                     "vacation_used": new_used,
                     "vacation_remaining": new_remaining,
-                    "updated_at": datetime.now()
+                    "updated_at": now_ist()
                 }}
             )
         # Similar for other types...
@@ -258,7 +259,7 @@ async def submit_leave_request(
         "decided_by": None,
         "team_capacity_impact": None,
         "conflicting_tasks": conflicting_tasks,
-        "created_at": datetime.now(),
+        "created_at": now_ist(),
         "updated_at": None,
         "approved_at": None
     }
@@ -274,7 +275,7 @@ async def submit_leave_request(
         "content": f"Leave request submitted by {current_user['full_name']}\nType: {leave_data.leave_type.title()}\nDates: {leave_data.start_date} to {leave_data.end_date}\nDays: {total_days}\nConflicting tasks: {conflicting_tasks}",
         "leave_request_id": request_id,
         "is_read": False,
-        "created_at": datetime.now()
+        "created_at": now_ist()
     }
     await db.messages.insert_one(notification)
     
@@ -290,7 +291,7 @@ async def submit_leave_request(
             "start_date": str(leave_data.start_date),
             "end_date": str(leave_data.end_date)
         },
-        "timestamp": datetime.now()
+        "timestamp": now_ist()
     })
     
     return LeaveRequestResponse(
@@ -400,7 +401,7 @@ async def get_my_leave_balance(
             detail="Employee access required"
         )
     
-    year = datetime.now().year
+    year = now_ist().year
     balance = await get_or_create_leave_balance(str(current_user["_id"]), year, db)
     
     return LeaveBalanceResponse(
@@ -475,7 +476,7 @@ async def cancel_leave_request(
             "leave_type": request["leave_type"],
             "start_date": str(request["start_date"])
         },
-        "timestamp": datetime.now()
+        "timestamp": now_ist()
     })
     
     return {"message": "Leave request cancelled successfully"}

@@ -4,6 +4,7 @@ from schemas.note import NoteCreate, NoteUpdate, NoteResponse, NoteSearchRespons
 from bson import ObjectId
 from typing import List, Optional
 from datetime import datetime
+from utils.timezone import now_ist, get_ist_date_string, parse_ist_datetime
 
 router = APIRouter(prefix="/notes", tags=["Personal Notes"])
 
@@ -114,7 +115,7 @@ async def create_note(
         "tags": note_data.tags,
         "category": note_data.category,
         "is_pinned": note_data.is_pinned,
-        "created_at": datetime.now(),
+        "created_at": now_ist(),
         "updated_at": None,
         "is_deleted": False,
         "deleted_at": None
@@ -133,7 +134,7 @@ async def create_note(
             "title": note_data.title,
             "has_tags": len(note_data.tags) > 0
         },
-        "timestamp": datetime.now()
+        "timestamp": now_ist()
     })
     
     created_note = await db.notes.find_one({"_id": result.inserted_id})
@@ -290,7 +291,7 @@ async def update_note(
         update_data["is_pinned"] = note_data.is_pinned
     
     if update_data:
-        update_data["updated_at"] = datetime.now()
+        update_data["updated_at"] = now_ist()
         await db.notes.update_one(
             {"_id": ObjectId(note_id)},
             {"$set": update_data}
@@ -305,7 +306,7 @@ async def update_note(
                 "note_id": note_id,
                 "updated_fields": list(update_data.keys())
             },
-            "timestamp": datetime.now()
+            "timestamp": now_ist()
         })
     
     # Get updated note
@@ -343,7 +344,7 @@ async def delete_note(
     
     await db.notes.update_one(
         {"_id": ObjectId(note_id)},
-        {"$set": {"is_deleted": True, "deleted_at": datetime.now()}}
+        {"$set": {"is_deleted": True, "deleted_at": now_ist()}}
     )
     
     # Create audit log
@@ -355,7 +356,7 @@ async def delete_note(
             "note_id": note_id,
             "note_title": note["title"]
         },
-        "timestamp": datetime.now()
+        "timestamp": now_ist()
     })
     
     return {"message": "Note deleted successfully"}
@@ -508,7 +509,7 @@ async def toggle_note_pin(
     
     await db.notes.update_one(
         {"_id": ObjectId(note_id)},
-        {"$set": {"is_pinned": new_pin_status, "updated_at": datetime.now()}}
+        {"$set": {"is_pinned": new_pin_status, "updated_at": now_ist()}}
     )
     
     return {

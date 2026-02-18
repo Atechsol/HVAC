@@ -5,6 +5,7 @@ from bson import ObjectId
 from typing import List, Optional
 from datetime import datetime
 from datetime import timedelta
+from utils.timezone import now_ist, get_ist_date_string, parse_ist_datetime
 
 router = APIRouter(prefix="/employee/tasks", tags=["Employee - Tasks"])
 
@@ -74,7 +75,7 @@ async def get_my_tasks(
         is_overdue = False
         days_until_due = None
         if task.get("due_date") and task["status"] not in ["completed"]:
-            delta = task["due_date"] - datetime.now()
+            delta = task["due_date"] - now_ist()
             days_until_due = delta.days
             is_overdue = days_until_due < 0
         
@@ -137,7 +138,7 @@ async def get_my_active_tasks(
         is_overdue = False
         days_until_due = None
         if task.get("due_date"):
-            delta = task["due_date"] - datetime.now()
+            delta = task["due_date"] - now_ist()
             days_until_due = delta.days
             is_overdue = days_until_due < 0
         
@@ -231,7 +232,7 @@ async def get_my_task_details(
     is_overdue = False
     days_until_due = None
     if task.get("due_date") and task["status"] not in ["completed"]:
-        delta = task["due_date"] - datetime.now()
+        delta = task["due_date"] - now_ist()
         days_until_due = delta.days
         is_overdue = days_until_due < 0
     
@@ -329,7 +330,7 @@ async def update_my_task_status(
     # Update task
     update_data = {
         "status": new_status,
-        "updated_at": datetime.now()
+        "updated_at": now_ist()
     }
     
     if status_data.employee_notes:
@@ -337,10 +338,10 @@ async def update_my_task_status(
     
     # Set timestamps
     if new_status == "in_progress" and not task.get("started_at"):
-        update_data["started_at"] = datetime.now()
+        update_data["started_at"] = now_ist()
     
     if new_status == "pending_review":
-        update_data["submitted_at"] = datetime.now()
+        update_data["submitted_at"] = now_ist()
     
     await db.tasks.update_one(
         {"_id": ObjectId(task_id)},
@@ -359,7 +360,7 @@ async def update_my_task_status(
             "task_id": task_id,
             "project_id": task["project_id"],
             "is_read": False,
-            "created_at": datetime.now()
+            "created_at": now_ist()
         }
         await db.messages.insert_one(notification)
     
@@ -373,7 +374,7 @@ async def update_my_task_status(
             "old_status": current_status,
             "new_status": new_status
         },
-        "timestamp": datetime.now()
+        "timestamp": now_ist()
     })
     
     # Get updated task
@@ -488,13 +489,13 @@ async def get_my_task_summary(
     }).to_list(length=None)
     
     for task in all_active_tasks:
-        if task["due_date"] < datetime.now():
+        if task["due_date"] < now_ist():
             project = await get_project_details(task["project_id"], db)
             overdue_tasks.append({
                 "task_id": str(task["_id"]),
                 "title": task["title"],
                 "due_date": task["due_date"],
-                "days_overdue": (datetime.now() - task["due_date"]).days,
+                "days_overdue": (now_ist() - task["due_date"]).days,
                 "priority": task["priority"],
                 "project_name": project["project_name"] if project else "Unknown"
             })
@@ -507,7 +508,7 @@ async def get_my_task_summary(
     })
     
     # Recent completions (last 7 days)
-    seven_days_ago = datetime.now() - timedelta(days=7)
+    seven_days_ago = now_ist() - timedelta(days=7)
     recent_completions = await db.tasks.count_documents({
         "assigned_to": str(current_user["_id"]),
         "status": "completed",

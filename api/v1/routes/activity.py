@@ -20,7 +20,7 @@ from schemas.activity import (
     SessionCountResponse
 )
 from services.activity_tracker_service import ActivityTrackerService
-from utils.timezone import get_ist_date_string, parse_ist_datetime, now_ist
+from utils.timezone import now_ist, get_ist_date_string, parse_ist_datetime
 
 router = APIRouter(prefix="/activity", tags=["Activity Tracking"])
 
