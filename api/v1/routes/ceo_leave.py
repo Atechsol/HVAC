@@ -39,7 +39,7 @@ async def update_leave_balance_after_approval(user_id: str, leave_type: str, day
             {"$set": {
                 "vacation_used": new_used,
                 "vacation_remaining": new_remaining,
-                "updated_at": datetime.utcnow()
+                "updated_at": datetime.now()
             }}
         )
     elif leave_type == "sick":
@@ -50,7 +50,7 @@ async def update_leave_balance_after_approval(user_id: str, leave_type: str, day
             {"$set": {
                 "sick_used": new_used,
                 "sick_remaining": new_remaining,
-                "updated_at": datetime.utcnow()
+                "updated_at": datetime.now()
             }}
         )
     elif leave_type == "personal":
@@ -61,7 +61,7 @@ async def update_leave_balance_after_approval(user_id: str, leave_type: str, day
             {"$set": {
                 "personal_used": new_used,
                 "personal_remaining": new_remaining,
-                "updated_at": datetime.utcnow()
+                "updated_at": datetime.now()
             }}
         )
     elif leave_type == "emergency":
@@ -70,7 +70,7 @@ async def update_leave_balance_after_approval(user_id: str, leave_type: str, day
             {"_id": balance["_id"]},
             {"$set": {
                 "emergency_used": new_used,
-                "updated_at": datetime.utcnow()
+                "updated_at": datetime.now()
             }}
         )
 
@@ -326,14 +326,14 @@ async def make_final_decision(
     update_data = {
         "ceo_decision": decision_data.decision,
         "ceo_notes": decision_data.notes,
-        "ceo_decided_at": datetime.utcnow(),
+        "ceo_decided_at": datetime.now(),
         "decided_by": str(current_user["_id"]),
         "status": "approved" if decision_data.decision == "approved" else "rejected",
-        "updated_at": datetime.utcnow()
+        "updated_at": datetime.now()
     }
     
     if decision_data.decision == "approved":
-        update_data["approved_at"] = datetime.utcnow()
+        update_data["approved_at"] = datetime.now()
         
         # Deduct from leave balance
         await update_leave_balance_after_approval(
@@ -360,7 +360,7 @@ async def make_final_decision(
         "content": f"Leave request {decision_text} by CEO\nType: {request['leave_type'].title()}\nDates: {request['start_date']} to {request['end_date']}\nCEO Notes: {decision_data.notes or 'None'}",
         "leave_request_id": request_id,
         "is_read": False,
-        "created_at": datetime.utcnow()
+        "created_at": datetime.now()
     }
     await db.messages.insert_one(employee_notification)
     
@@ -371,7 +371,7 @@ async def make_final_decision(
         "content": f"Leave request {decision_text} by CEO\nEmployee: {employee['full_name'] if employee else 'Unknown'}\nType: {request['leave_type'].title()}\nDates: {request['start_date']} to {request['end_date']}",
         "leave_request_id": request_id,
         "is_read": False,
-        "created_at": datetime.utcnow()
+        "created_at": datetime.now()
     }
     await db.messages.insert_one(team_lead_notification)
     
@@ -387,7 +387,7 @@ async def make_final_decision(
             "leave_type": request["leave_type"],
             "total_days": request["total_days"]
         },
-        "timestamp": datetime.utcnow()
+        "timestamp": datetime.now()
     })
     
     # Get updated request
@@ -503,7 +503,7 @@ async def get_employee_leave_balance(
             "personal_used": 0.0,
             "personal_remaining": 5.0,
             "emergency_used": 0.0,
-            "created_at": datetime.utcnow(),
+            "created_at": datetime.now(),
             "updated_at": None
         }
         result = await db.leave_balances.insert_one(new_balance)
@@ -565,7 +565,7 @@ async def update_employee_leave_balance(
         update_data["personal_remaining"] = balance_data.personal_total - balance["personal_used"]
     
     if update_data:
-        update_data["updated_at"] = datetime.utcnow()
+        update_data["updated_at"] = datetime.now()
         await db.leave_balances.update_one(
             {"_id": balance["_id"]},
             {"$set": update_data}
@@ -581,7 +581,7 @@ async def update_employee_leave_balance(
                 "year": year,
                 "updated_fields": list(update_data.keys())
             },
-            "timestamp": datetime.utcnow()
+            "timestamp": datetime.now()
         })
     
     # Get updated balance

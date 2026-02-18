@@ -87,8 +87,8 @@ async def seed_admin():
                     },
                     "required_hours": 8.0,
                     "base_salary": 0.0,
-                    "created_at": datetime.utcnow(),
-                    "updated_at": datetime.utcnow(),
+                    "created_at": datetime.now(),
+                    "updated_at": datetime.now(),
                     "created_by": "seed_script"
                 }
                 

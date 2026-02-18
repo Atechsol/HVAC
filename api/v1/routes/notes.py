@@ -114,7 +114,7 @@ async def create_note(
         "tags": note_data.tags,
         "category": note_data.category,
         "is_pinned": note_data.is_pinned,
-        "created_at": datetime.utcnow(),
+        "created_at": datetime.now(),
         "updated_at": None,
         "is_deleted": False,
         "deleted_at": None
@@ -133,7 +133,7 @@ async def create_note(
             "title": note_data.title,
             "has_tags": len(note_data.tags) > 0
         },
-        "timestamp": datetime.utcnow()
+        "timestamp": datetime.now()
     })
     
     created_note = await db.notes.find_one({"_id": result.inserted_id})
@@ -290,7 +290,7 @@ async def update_note(
         update_data["is_pinned"] = note_data.is_pinned
     
     if update_data:
-        update_data["updated_at"] = datetime.utcnow()
+        update_data["updated_at"] = datetime.now()
         await db.notes.update_one(
             {"_id": ObjectId(note_id)},
             {"$set": update_data}
@@ -305,7 +305,7 @@ async def update_note(
                 "note_id": note_id,
                 "updated_fields": list(update_data.keys())
             },
-            "timestamp": datetime.utcnow()
+            "timestamp": datetime.now()
         })
     
     # Get updated note
@@ -343,7 +343,7 @@ async def delete_note(
     
     await db.notes.update_one(
         {"_id": ObjectId(note_id)},
-        {"$set": {"is_deleted": True, "deleted_at": datetime.utcnow()}}
+        {"$set": {"is_deleted": True, "deleted_at": datetime.now()}}
     )
     
     # Create audit log
@@ -355,7 +355,7 @@ async def delete_note(
             "note_id": note_id,
             "note_title": note["title"]
         },
-        "timestamp": datetime.utcnow()
+        "timestamp": datetime.now()
     })
     
     return {"message": "Note deleted successfully"}
@@ -508,7 +508,7 @@ async def toggle_note_pin(
     
     await db.notes.update_one(
         {"_id": ObjectId(note_id)},
-        {"$set": {"is_pinned": new_pin_status, "updated_at": datetime.utcnow()}}
+        {"$set": {"is_pinned": new_pin_status, "updated_at": datetime.now()}}
     )
     
     return {

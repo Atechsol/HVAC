@@ -1,3 +1,5 @@
+# Backend/main.py
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -6,7 +8,6 @@ from slowapi.util import get_remote_address
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
 from contextlib import asynccontextmanager
-
 
 from db.mongo import connect_to_mongo, close_mongo_connection, db
 from core.config import settings
@@ -23,9 +24,13 @@ from api.v1.routes import agent_websocket
 async def lifespan(app: FastAPI):
     # Startup
     await connect_to_mongo()
+    print("✅ Connected to MongoDB")
+    print(f"✅ Environment: {settings.ENVIRONMENT}")
+    print(f"✅ Database: {db.client.get_database().name}")
     yield
     # Shutdown
     await close_mongo_connection()
+    print("✅ Closed MongoDB connection")
 
 app = FastAPI(
     title="WorkNest EOS Backend",
@@ -61,25 +66,42 @@ async def add_security_headers(request: Request, call_next):
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
     return response
 
-# Include routers
+# ==================== INCLUDE ROUTERS ====================
+
+# Authentication & Users
 app.include_router(auth.router, prefix="/api/v1")
 app.include_router(users.router, prefix="/api/v1")
+
+# Teams & Attendance
 app.include_router(teams.router, prefix="/api/v1")
 app.include_router(attendance.router, prefix="/api/v1")
+
+# Projects (Team Lead & CEO)
 app.include_router(team_lead_projects.router, prefix="/api/v1") 
 app.include_router(ceo_projects.router, prefix="/api/v1") 
+
+# Tasks (Team Lead & Employee)
 app.include_router(team_lead_tasks.router, prefix="/api/v1")
 app.include_router(employee_tasks.router, prefix="/api/v1")
+
+# Leave Management (Employee, Team Lead, CEO)
 app.include_router(employee_leave.router, prefix="/api/v1") 
 app.include_router(team_lead_leave.router, prefix="/api/v1")
 app.include_router(ceo_leave.router, prefix="/api/v1")
+
+# Activity Tracking & Performance
 app.include_router(activity.router, prefix="/api/v1") 
 app.include_router(performance.router, prefix="/api/v1")
+
+# Communication
 app.include_router(messages.router, prefix="/api/v1")  
 app.include_router(notes.router, prefix="/api/v1")
+
+# WebSocket for Desktop Agent 
 app.include_router(agent_websocket.router, prefix="/api/v1")
 
-# Health check endpoints
+# ==================== HEALTH CHECK ENDPOINTS ====================
+
 @app.get("/")
 @limiter.limit("10/minute")
 async def root(request: Request):
@@ -95,7 +117,8 @@ async def root(request: Request):
         "status": "ok" if db_status == "connected" else "error",
         "service": "WorkNest EOS Backend",
         "version": "1.0.0",
-        "database": db_status
+        "database": db_status,
+        "timezone": "IST (UTC+5:30)"  # ← Added
     }
 
 @app.get("/health")
@@ -104,11 +127,20 @@ async def health_check(request: Request):
     """Detailed health check"""
     try:
         await db.client.admin.command('ping')
+        
+        # Check activity_sessions collection
+        activity_count = await db.get_database().activity_sessions.count_documents({})
+        
         return {
             "status": "healthy",
             "service": "WorkNest EOS",
+            "version": "1.0.0",
             "environment": settings.ENVIRONMENT,
-            "database": "connected"
+            "database": "connected",
+            "timezone": "IST (UTC+5:30)",
+            "collections": {
+                "activity_sessions": activity_count
+            }
         }
     except Exception as e:
         return JSONResponse(
@@ -119,3 +151,26 @@ async def health_check(request: Request):
                 "error": str(e)
             }
         )
+
+@app.get("/api/v1/info")
+@limiter.limit("20/minute")
+async def api_info(request: Request):
+    """API information and available endpoints"""
+    return {
+        "service": "WorkNest EOS Backend",
+        "version": "1.0.0",
+        "timezone": "IST (UTC+5:30)",
+        "endpoints": {
+            "auth": "/api/v1/auth",
+            "users": "/api/v1/users",
+            "teams": "/api/v1/teams",
+            "attendance": "/api/v1/attendance",
+            "activity": "/api/v1/activity",
+            "performance": "/api/v1/performance",
+            "websocket": "ws://your-domain/api/v1/agent/ws?token=<JWT>"
+        },
+        "docs": {
+            "swagger": "/docs",
+            "redoc": "/redoc"
+        }
+    }

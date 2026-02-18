@@ -35,7 +35,7 @@ async def login(user_data: UserLogin, request: Request, db = Depends(get_databas
             "action_type": "login",
             "action_description": f"{user['full_name']} logged in successfully",
             "ip_address": request.client.host if hasattr(request, 'client') and request.client else "unknown",
-            "timestamp": datetime.utcnow(),
+            "timestamp": datetime.now(),
             "metadata": {
                 "email": user["email"],
                 "role": user["role"]
@@ -59,7 +59,7 @@ async def login(user_data: UserLogin, request: Request, db = Depends(get_databas
         team_id=user.get("team_id"),
         reporting_to=user.get("reporting_to"),
         managed_teams=user.get("managed_teams", []),
-        created_at=user.get("created_at", datetime.utcnow())
+        created_at=user.get("created_at", datetime.now())
     )
     
     return Token(

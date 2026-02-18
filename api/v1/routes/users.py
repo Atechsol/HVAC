@@ -30,8 +30,8 @@ async def create_user(
     # Prepare user data
     user_dict = user_data.model_dump(exclude={"password"})
     user_dict["hashed_password"] = get_password_hash(user_data.password)
-    user_dict["created_at"] = datetime.utcnow()
-    user_dict["updated_at"] = datetime.utcnow()
+    user_dict["created_at"] = datetime.now()
+    user_dict["updated_at"] = datetime.now()
     user_dict["created_by"] = str(current_user["_id"])
     user_dict["managed_teams"] = []
     
@@ -69,7 +69,7 @@ async def create_user(
             "user_role": current_user["role"],
             "action_type": "user_created",
             "action_description": f"Created new user: {created_user['full_name']} ({created_user['email']})",
-            "timestamp": datetime.utcnow(),
+            "timestamp": datetime.now(),
             "metadata": {
                 "new_user_id": str(created_user["_id"]),
                 "new_user_email": created_user["email"],
@@ -145,7 +145,7 @@ async def get_all_users(
             team_id=user.get("team_id"),
             reporting_to=user.get("reporting_to"),
             managed_teams=user.get("managed_teams", []),
-            created_at=user.get("created_at", datetime.utcnow())
+            created_at=user.get("created_at", datetime.now())
         ))
     
     return users
@@ -193,7 +193,7 @@ async def get_user(
         team_id=user.get("team_id"),
         reporting_to=user.get("reporting_to"),
         managed_teams=user.get("managed_teams", []),
-        created_at=user.get("created_at", datetime.utcnow())
+        created_at=user.get("created_at", datetime.now())
     )
 
 @router.put("/{user_id}", response_model=UserResponse)
@@ -225,7 +225,7 @@ async def update_user(
     # Prepare update data
     update_data = {k: v for k, v in user_update.model_dump().items() if v is not None}
     if update_data:
-        update_data["updated_at"] = datetime.utcnow()
+        update_data["updated_at"] = datetime.now()
         
         result = await db.users.update_one(
             {"_id": user_id_obj},
@@ -253,7 +253,7 @@ async def update_user(
         team_id=updated_user.get("team_id"),
         reporting_to=updated_user.get("reporting_to"),
         managed_teams=updated_user.get("managed_teams", []),
-        created_at=updated_user.get("created_at", datetime.utcnow())
+        created_at=updated_user.get("created_at", datetime.now())
     )
 
 @router.delete("/{user_id}")
@@ -287,7 +287,7 @@ async def delete_user(
         # Soft delete - mark as inactive
         await db.users.update_one(
             {"_id": user_id_obj},
-            {"$set": {"is_active": False, "updated_at": datetime.utcnow()}}
+            {"$set": {"is_active": False, "updated_at": datetime.now()}}
         )
         return {"message": "User deactivated successfully"}
     else:

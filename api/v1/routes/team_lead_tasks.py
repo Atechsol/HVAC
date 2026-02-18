@@ -72,7 +72,7 @@ async def update_project_task_counts(project_id: str, db):
             "$set": {
                 "total_tasks": total_tasks,
                 "completed_tasks": completed_tasks,
-                "updated_at": datetime.utcnow()
+                "updated_at": datetime.now()
             }
         }
     )
@@ -137,7 +137,7 @@ async def create_task(
         "status": "assigned",
         "due_date": task_data.due_date,
         "priority": task_data.priority,
-        "created_at": datetime.utcnow(),
+        "created_at": datetime.now(),
         "started_at": None,
         "submitted_at": None,
         "completed_at": None,
@@ -162,7 +162,7 @@ async def create_task(
         "task_id": task_id,
         "project_id": task_data.project_id,
         "is_read": False,
-        "created_at": datetime.utcnow()
+        "created_at": datetime.now()
     }
     await db.messages.insert_one(notification)
     
@@ -177,7 +177,7 @@ async def create_task(
             "assigned_to": task_data.assigned_to,
             "project_id": task_data.project_id
         },
-        "timestamp": datetime.utcnow()
+        "timestamp": datetime.now()
     })
     
     # Get checkpoint name if exists
@@ -265,7 +265,7 @@ async def get_team_lead_tasks(
         is_overdue = False
         days_until_due = None
         if task.get("due_date") and task["status"] not in ["completed"]:
-            delta = task["due_date"] - datetime.utcnow()
+            delta = task["due_date"] - datetime.now()
             days_until_due = delta.days
             is_overdue = days_until_due < 0
         
@@ -402,7 +402,7 @@ async def get_task_details(
     is_overdue = False
     days_until_due = None
     if task.get("due_date") and task["status"] not in ["completed"]:
-        delta = task["due_date"] - datetime.utcnow()
+        delta = task["due_date"] - datetime.now()
         days_until_due = delta.days
         is_overdue = days_until_due < 0
     
@@ -504,7 +504,7 @@ async def update_task(
         update_data["priority"] = task_data.priority
     
     if update_data:
-        update_data["updated_at"] = datetime.utcnow()
+        update_data["updated_at"] = datetime.now()
         await db.tasks.update_one(
             {"_id": ObjectId(task_id)},
             {"$set": update_data}
@@ -519,7 +519,7 @@ async def update_task(
                 "task_id": task_id,
                 "updated_fields": list(update_data.keys())
             },
-            "timestamp": datetime.utcnow()
+            "timestamp": datetime.now()
         })
     
     # Get updated task
@@ -601,12 +601,12 @@ async def review_task(
         "status": review_data.status,
         "review_notes": review_data.review_notes,
         "reviewed_by": str(current_user["_id"]),
-        "reviewed_at": datetime.utcnow(),
-        "updated_at": datetime.utcnow()
+        "reviewed_at": datetime.now(),
+        "updated_at": datetime.now()
     }
     
     if review_data.status == "completed":
-        update_data["completed_at"] = datetime.utcnow()
+        update_data["completed_at"] = datetime.now()
     
     await db.tasks.update_one(
         {"_id": ObjectId(task_id)},
@@ -632,7 +632,7 @@ async def review_task(
         "task_id": task_id,
         "project_id": task["project_id"],
         "is_read": False,
-        "created_at": datetime.utcnow()
+        "created_at": datetime.now()
     }
     await db.messages.insert_one(notification)
     
@@ -646,7 +646,7 @@ async def review_task(
             "review_status": review_data.status,
             "has_notes": review_data.review_notes is not None
         },
-        "timestamp": datetime.utcnow()
+        "timestamp": datetime.now()
     })
     
     # Get updated task
@@ -744,7 +744,7 @@ async def delete_task(
             "task_title": task["title"],
             "project_id": task["project_id"]
         },
-        "timestamp": datetime.utcnow()
+        "timestamp": datetime.now()
     })
     
     return {"message": "Task deleted successfully"}

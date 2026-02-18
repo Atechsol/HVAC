@@ -504,16 +504,16 @@ class PerformanceCalculationService:
             "color_tier": score_data["color_tier"],
             "tier_percentile": score_data["tier_percentile"],
             
-            "last_calculated": datetime.utcnow(),
+            "last_calculated": datetime.now(),
             "calculation_version": "2.0"  # Updated version for integrated system
         }
         
         if existing:
-            performance_record["updated_at"] = datetime.utcnow()
+            performance_record["updated_at"] = datetime.now()
             await self.db.performance_scores.update_one(
                 {"_id": existing["_id"]},
                 {"$set": performance_record}
             )
         else:
-            performance_record["created_at"] = datetime.utcnow()
+            performance_record["created_at"] = datetime.now()
             await self.db.performance_scores.insert_one(performance_record)

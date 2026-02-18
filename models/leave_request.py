@@ -36,7 +36,7 @@ class LeaveRequest(BaseModel):
     conflicting_tasks: Optional[int] = None  # Number of active tasks during leave period
     
     # Timestamps
-    created_at: datetime = datetime.utcnow()
+    created_at: datetime = datetime.now()
     updated_at: Optional[datetime] = None
     
     # If approved
@@ -63,5 +63,5 @@ class LeaveBalance(BaseModel):
     # Emergency leaves (unlimited but tracked)
     emergency_used: float = 0.0
     
-    created_at: datetime = datetime.utcnow()
+    created_at: datetime = datetime.now()
     updated_at: Optional[datetime] = None

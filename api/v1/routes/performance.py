@@ -68,7 +68,7 @@ async def get_my_performance_tier(
             tier_emoji="⚪",
             tier_description="Performance not yet calculated for this period",
             period=period,
-            last_calculated=datetime.utcnow()
+            last_calculated=datetime.now()
         )
     
     tier_info = get_tier_display_info(performance["color_tier"])

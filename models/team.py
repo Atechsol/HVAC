@@ -9,5 +9,5 @@ class Team(BaseModel):
     created_by: str  # CEO (super_admin) user ID who created this team
     members: List[str] = []  # List of employee user_ids in this team
     is_active: bool = True
-    created_at: datetime = datetime.utcnow()
+    created_at: datetime = datetime.now()
     updated_at: Optional[datetime] = None

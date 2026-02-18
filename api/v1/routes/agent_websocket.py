@@ -1,15 +1,21 @@
 # Backend/api/v1/routes/agent_websocket.py
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends, status
-from fastapi.exceptions import HTTPException
-from api.v1.deps import get_current_super_admin, get_current_user
-from websocket.agent_websocket_manager import agent_manager
-from core.security import decode_access_token
-from db.mongo import get_database
-from datetime import datetime, timedelta, timezone
+"""
+Agent WebSocket endpoint - Production-grade with proper error handling.
+Uses NEW activity_sessions structure with safe message sending.
+"""
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 from bson import ObjectId
+from datetime import datetime, timedelta, timezone
 import json
 import logging
+
+from core.security import decode_access_token
+from db.mongo import get_database
+from services.activity_tracker_service import ActivityTrackerService
+from schemas.activity import ActivitySnapshotRequest, ClockOutRequest
+from websocket.agent_websocket_manager import agent_manager
 
 logger = logging.getLogger(__name__)
 
@@ -22,9 +28,46 @@ def now_ist() -> datetime:
     """Get current time in IST"""
     return datetime.now(IST)
 
-def today_ist_str() -> str:
+def get_ist_date_string() -> str:
     """Get today's date in IST as YYYY-MM-DD string"""
     return now_ist().strftime("%Y-%m-%d")
+
+
+async def safe_send_json(websocket: WebSocket, data: dict) -> bool:
+    """
+    Safely send JSON data through WebSocket with connection state check.
+    
+    Args:
+        websocket: WebSocket connection
+        data: Dictionary to send as JSON
+        
+    Returns:
+        bool: True if sent successfully, False otherwise
+    """
+    try:
+        # Check if connection is still open
+        if websocket.client_state.name != "CONNECTED":
+            logger.debug(f"[WS] Cannot send - connection state: {websocket.client_state.name}")
+            return False
+        
+        await websocket.send_json(data)
+        return True
+        
+    except RuntimeError as e:
+        if "close message has been sent" in str(e):
+            logger.debug("[WS] Connection already closed - message not sent")
+        else:
+            logger.warning(f"[WS] RuntimeError sending message: {e}")
+        return False
+        
+    except WebSocketDisconnect:
+        logger.debug("[WS] Client disconnected during send")
+        return False
+        
+    except Exception as e:
+        logger.error(f"[WS] Unexpected error sending message: {e}")
+        return False
+
 
 # ============= WEBSOCKET ENDPOINT =============
 
@@ -35,21 +78,23 @@ async def agent_websocket_endpoint(websocket: WebSocket):
     
     Connection URL: ws://localhost:8000/api/v1/agent/ws?token=<jwt_token>
     
-    Handles message types:
-    - heartbeat: Keep-alive ping
-    - activity: Activity data submission
-    - clockout: Session end signal
-    - metadata: Agent version/platform info
+    Features:
+    - Safe message sending with connection state checks
+    - Graceful error handling
+    - Proper cleanup on disconnect
+    - Activity session tracking with daily cumulative totals
     """
     
     employee_id = None
+    employee_email = None
     db = None
+    is_authenticated = False
     
     try:
-        # Get database connection directly
+        # ===== STEP 1: DATABASE CONNECTION =====
         db = await get_database()
         
-        # Get token from query params
+        # ===== STEP 2: AUTHENTICATION =====
         query_params = dict(websocket.query_params)
         token = query_params.get("token")
         
@@ -90,11 +135,15 @@ async def agent_websocket_endpoint(websocket: WebSocket):
             logger.info(f"[WS] Database query result: {user is not None}")
         except Exception as e:
             logger.error(f"[WS] Database error: {e}")
+            import traceback
+            traceback.print_exc()
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
         
         if not user:
-            logger.warning(f"[WS] User not found: {user_id_from_token}")
+            logger.error(f"[WS] User not found: {user_id_from_token}")
+            user_count = await db.users.count_documents({})
+            logger.error(f"[WS] Total users in database: {user_count}")
             await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
             return
         
@@ -108,87 +157,168 @@ async def agent_websocket_endpoint(websocket: WebSocket):
         employee_email = user.get("email")
         employee_id = str(user["_id"])
         
-        logger.info(f"[WS] User authenticated: {employee_email}")
+        logger.info(f"[WS] SUCCESS - User authenticated: {employee_email} (ID: {employee_id})")
         
-        # Allow all roles for testing
-        allowed_roles = ["super_admin", "employee", "team_lead"]
-        if user.get("role") not in allowed_roles:
-            logger.warning(f"[WS] Invalid role: {user.get('role')}")
-            await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-            return
+        # ===== STEP 3: ACCEPT CONNECTION =====
+        await websocket.accept()
+        is_authenticated = True
+        logger.info(f"[WS] Connection accepted: {employee_email}")
         
-        # Accept connection
-        logger.info("[WS] Accepting WebSocket connection...")
+        # ===== STEP 4: REGISTER WITH MANAGER =====
         await agent_manager.connect(employee_id, websocket, employee_email)
-        logger.info("[WS] Connection accepted")
+        logger.info(f"[WS] Agent registered in manager: {employee_id}")
         
-        # Main message loop
+        # ===== STEP 5: SEND CONNECTION CONFIRMATION =====
+        await safe_send_json(websocket, {
+            "type": "connected",
+            "message": "Agent WebSocket connection established",
+            "timestamp": now_ist().isoformat(),
+            "employee_email": employee_email,
+            "heartbeat_interval": 30,
+            "activity_interval": 60
+        })
+        
+        # ===== STEP 6: INITIALIZE ACTIVITY SERVICE =====
+        activity_service = ActivityTrackerService(db)
+        
+        # ===== STEP 7: MAIN MESSAGE LOOP =====
+        logger.info(f"[WS] Entering message loop for {employee_email}")
+        
         while True:
             try:
                 data = await websocket.receive_json()
                 message_type = data.get("type")
                 
-                logger.debug(f"[WS] Received message: {message_type}")
+                logger.debug(f"[WS] Received from {employee_email}: {message_type}")
                 
                 # ===== HEARTBEAT =====
                 if message_type == "heartbeat":
-                    agent_manager.update_heartbeat(employee_id)
-                    await websocket.send_json({
+                    await safe_send_json(websocket, {
                         "type": "pong",
                         "timestamp": now_ist().isoformat()
                     })
                 
                 # ===== ACTIVITY DATA =====
                 elif message_type == "activity":
-                    activity_data = data.get("data", {})
-                    activity_data["employee_id"] = employee_id
-                    activity_data["employee_email"] = employee_email
-                    
-                    # Process activity data through standard endpoint logic
-                    success = await process_activity_snapshot(
-                        employee_id,
-                        employee_email,
-                        activity_data,
-                        db
-                    )
-                    
-                    # Send acknowledgment
-                    await websocket.send_json({
-                        "type": "activity_ack",
-                        "success": success,
-                        "timestamp": now_ist().isoformat()
-                    })
+                    try:
+                        activity_data = data.get("data", {})
+                        
+                        # Validate and convert to schema
+                        snapshot = ActivitySnapshotRequest(**activity_data)
+                        
+                        # Process activity (database operation)
+                        updated_session = await activity_service.process_activity_snapshot(
+                            employee_id=employee_id,
+                            employee_email=employee_email,
+                            snapshot=snapshot
+                        )
+                        
+                        # Send acknowledgment (with connection check)
+                        ack_sent = await safe_send_json(websocket, {
+                            "type": "activity_ack",
+                            "success": True,
+                            "message": "Activity data processed",
+                            "timestamp": now_ist().isoformat(),
+                            "session_id": str(updated_session["_id"]),
+                            "session_number": updated_session["session_number"],
+                            "daily_cumulative": {
+                                "total_active_seconds": updated_session["daily_cumulative"]["total_active_seconds"],
+                                "total_mouse_movements": updated_session["daily_cumulative"]["total_mouse_movements"],
+                                "total_sessions": updated_session["daily_cumulative"]["total_sessions"]
+                            }
+                        })
+                        
+                        if ack_sent:
+                            logger.info(f"[WS] Activity processed and ACK sent: {employee_email}")
+                        else:
+                            logger.warning(f"[WS] Activity processed but ACK failed (connection closed): {employee_email}")
+                        
+                    except Exception as e:
+                        logger.error(f"[WS] Activity processing error: {e}")
+                        import traceback
+                        traceback.print_exc()
+                        
+                        # Try to send error (if connection still open)
+                        await safe_send_json(websocket, {
+                            "type": "activity_ack",
+                            "success": False,
+                            "message": f"Failed to process activity: {str(e)}",
+                            "timestamp": now_ist().isoformat()
+                        })
                 
                 # ===== CLOCKOUT SIGNAL =====
                 elif message_type == "clockout":
-                    clockout_data = data.get("data") or data
-                    session_number = clockout_data.get("session_number", 1)
-                    
-                    logger.info(f"[WS] Clockout signal received: {employee_email} (Session #{session_number})")
-                    
-                    # Process clockout
-                    success = await process_clockout(
-                        employee_id,
-                        employee_email,
-                        clockout_data,
-                        db
-                    )
-                    
-                    # Send acknowledgment
-                    await websocket.send_json({
-                        "type": "clockout_ack",
-                        "success": success,
-                        "message": "Clockout recorded" if success else "Clockout failed",
-                        "timestamp": now_ist().isoformat()
-                    })
-                    
-                    logger.info(f"[WS] Clockout processed: {employee_email}")
+                    try:
+                        # Parse clockout data
+                        clockout_data = ClockOutRequest(
+                            employee_email=employee_email,
+                            clockout_time=data.get("clockout_time", now_ist().isoformat()),
+                            session_number=data.get("session_number", 1),
+                            final_stats=data.get("final_stats", {})
+                        )
+                        
+                        logger.info(f"[WS] Clockout signal received: {employee_email} (Session #{clockout_data.session_number})")
+                        
+                        # Process clockout (database operation)
+                        updated_session = await activity_service.clock_out_session(
+                            employee_id=employee_id,
+                            session_number=clockout_data.session_number,
+                            clockout_data=clockout_data
+                        )
+                        
+                        # Prepare acknowledgment
+                        if updated_session:
+                            ack_message = {
+                                "type": "clockout_ack",
+                                "success": True,
+                                "message": "Clock-out successful",
+                                "timestamp": now_ist().isoformat(),
+                                "session_id": str(updated_session["_id"]),
+                                "session_number": updated_session["session_number"]
+                            }
+                            logger.info(f"[WS] Clockout processed successfully: {employee_email}")
+                        else:
+                            ack_message = {
+                                "type": "clockout_ack",
+                                "success": False,
+                                "message": "No active session found",
+                                "timestamp": now_ist().isoformat()
+                            }
+                            logger.warning(f"[WS] Clockout failed - no active session: {employee_email}")
+                        
+                        # Send acknowledgment (with connection check)
+                        ack_sent = await safe_send_json(websocket, ack_message)
+                        
+                        if not ack_sent:
+                            logger.warning(f"[WS] Clockout ACK not sent (connection closed): {employee_email}")
+                        
+                        # IMPORTANT: Give agent time to close gracefully
+                        # Agent might close connection immediately after receiving ACK
+                        # This is expected behavior - not an error
+                        
+                    except Exception as e:
+                        logger.error(f"[WS] Clockout error: {e}")
+                        import traceback
+                        traceback.print_exc()
+                        
+                        # Try to send error
+                        await safe_send_json(websocket, {
+                            "type": "clockout_ack",
+                            "success": False,
+                            "message": f"Clock-out failed: {str(e)}",
+                            "timestamp": now_ist().isoformat()
+                        })
                 
                 # ===== METADATA =====
                 elif message_type == "metadata":
                     metadata = data.get("data", {})
-                    agent_manager.update_agent_metadata(employee_id, metadata)
-                    logger.info(f"[WS] Metadata updated: {employee_email}")
+                    logger.info(f"[WS] Metadata from {employee_email}: {metadata}")
+                    
+                    await safe_send_json(websocket, {
+                        "type": "metadata_ack",
+                        "success": True,
+                        "timestamp": now_ist().isoformat()
+                    })
                 
                 # ===== ERROR REPORTING =====
                 elif message_type == "error":
@@ -198,352 +328,62 @@ async def agent_websocket_endpoint(websocket: WebSocket):
                 # ===== UNKNOWN MESSAGE TYPE =====
                 else:
                     logger.warning(f"[WS] Unknown message type: {message_type}")
-                    await websocket.send_json({
+                    await safe_send_json(websocket, {
                         "type": "error",
                         "message": f"Unknown message type: {message_type}"
                     })
             
             except WebSocketDisconnect:
-                logger.info(f"[WS] Agent disconnected: {employee_email}")
+                logger.info(f"[WS] Agent disconnected gracefully: {employee_email}")
                 break
             
             except json.JSONDecodeError as e:
-                logger.error(f"[WS] Invalid JSON: {e}")
-                await websocket.send_json({
+                logger.error(f"[WS] Invalid JSON from {employee_email}: {e}")
+                # Try to send error (connection might still be open)
+                await safe_send_json(websocket, {
                     "type": "error",
                     "message": "Invalid JSON format"
                 })
             
             except Exception as e:
-                logger.error(f"[WS] Message processing error: {e}")
+                logger.error(f"[WS] Message processing error for {employee_email}: {e}")
                 import traceback
                 traceback.print_exc()
-                await websocket.send_json({
+                
+                # Try to send error
+                await safe_send_json(websocket, {
                     "type": "error",
-                    "message": str(e)
+                    "message": f"Server error: {str(e)}"
                 })
     
+    except WebSocketDisconnect:
+        if is_authenticated:
+            logger.info(f"[WS] Client disconnected during operation: {employee_email}")
+        else:
+            logger.info("[WS] Client disconnected before authentication")
+    
     except Exception as e:
-        logger.error(f"[WS] WebSocket error: {e}")
+        logger.error(f"[WS] Fatal WebSocket error: {e}")
         import traceback
         traceback.print_exc()
+        
+        # Only try to send if authenticated and connection might be open
+        if is_authenticated:
+            await safe_send_json(websocket, {
+                "type": "error",
+                "message": f"Server error: {str(e)}"
+            })
     
     finally:
+        # ===== CLEANUP =====
         if employee_id:
             agent_manager.disconnect(employee_id)
-            logger.info(f"[WS] Cleanup complete for: {employee_id}")
-
-# ============= MESSAGE PROCESSING HELPERS =============
-
-async def process_activity_snapshot(
-    employee_id: str,
-    employee_email: str,
-    activity_data: dict,
-    db
-) -> bool:
-    """
-    Process activity snapshot data.
-    Integrates with activity tracking endpoints.
-    """
-    try:
-        # Parse timestamp (convert to IST)
-        timestamp_str = activity_data.get("timestamp")
+            logger.info(f"[WS] Cleanup complete for: {employee_email}")
+        
+        # Try to close connection if still open
         try:
-            timestamp = datetime.fromisoformat(timestamp_str.replace('Z', '+00:00'))
-            timestamp_ist = timestamp.astimezone(IST)
+            if websocket.client_state.name == "CONNECTED":
+                await websocket.close(code=status.WS_1000_NORMAL_CLOSURE)
+                logger.info(f"[WS] Connection closed gracefully: {employee_email}")
         except:
-            timestamp_ist = now_ist()
-        
-        today = today_ist_str()
-        session_number = activity_data.get("session_number", 1)
-                # Update session with new data
-        is_partial = activity_data.get("is_partial", False)
-        
-        # Prepare $set operation
-        set_data = {
-            "last_activity_time": timestamp_ist,
-            "session_stats.total_active_seconds": activity_data.get("active_time_seconds", 0),
-            "session_stats.total_idle_seconds": activity_data.get("idle_time_seconds", 0),
-            "session_stats.total_mouse_movements": activity_data.get("total_mouse_movements", 0),
-            "session_stats.total_key_presses": activity_data.get("total_key_presses", 0),
-            "updated_at": now_ist()
-        }
-        
-        # Prepare update document with $set
-        update_document = {"$set": set_data}
-        
-        # Add $inc if needed (separate from $set)
-        if not is_partial or (is_partial and activity_data.get("active_time", 0) > 30):
-            update_document["$inc"] = {"session_stats.snapshot_count": 1}
-        
-        await db.activity_sessions.update_one(
-            {"_id": active_session["_id"]},
-            update_document
-        )
-        
-        # Merge application data
-        await merge_application_data(
-            active_session["_id"],
-            activity_data.get("applications", []),
-            timestamp_ist,
-            db
-        )
-        
-        # Update daily summary
-        await update_daily_summary(employee_id, employee_email, today, db)
-        
-        logger.info(f"[WS] Activity snapshot processed: {employee_email} (partial={is_partial})")
-        return True
-        
-    except Exception as e:
-        logger.error(f"[WS] Error processing activity: {e}")
-        import traceback
-        traceback.print_exc()
-        return False
-
-async def process_clockout(
-    employee_id: str,
-    employee_email: str,
-    clockout_data: dict,
-    db
-) -> bool:
-    """
-    Process clockout signal from agent.
-    Marks session as ended.
-    """
-    try:
-        today = today_ist_str()
-        session_number = clockout_data.get("session_number", 1)
-        
-        # Parse clockout time
-        try:
-            clockout_time = datetime.fromisoformat(clockout_data["clockout_time"])
-            clockout_time_ist = clockout_time.astimezone(IST)
-        except:
-            clockout_time_ist = now_ist()
-        
-        # Find active session
-        session = await db.activity_sessions.find_one({
-            "employee_id": employee_id,
-            "date": today,
-            "session_number": session_number,
-            "status": "active"
-        })
-        
-        if not session:
-            logger.warning(f"[WS] No active session found for clockout: {employee_email}")
-            return False
-        
-        # Mark session as ended
-        await db.activity_sessions.update_one(
-            {"_id": session["_id"]},
-            {
-                "$set": {
-                    "clock_out_time": clockout_time_ist,
-                    "status": "ended",
-                    "updated_at": now_ist()
-                }
-            }
-        )
-        
-        # Update daily summary
-        await update_daily_summary(employee_id, employee_email, today, db)
-        
-        logger.info(f"[WS] Clockout recorded: {employee_email} (Session #{session_number})")
-        return True
-        
-    except Exception as e:
-        logger.error(f"[WS] Error processing clockout: {e}")
-        import traceback
-        traceback.print_exc()
-        return False
-
-async def merge_application_data(session_id: ObjectId, applications: list, timestamp: datetime, db):
-    """Merge application data into session"""
-    session = await db.activity_sessions.find_one({"_id": session_id})
-    if not session:
-        return
-    
-    existing_apps = {app["application"]: app for app in session.get("applications", [])}
-    
-    for app_data in applications:
-        app_name = app_data.get("application")
-        if not app_name:
-            continue
-        
-        if app_name in existing_apps:
-            existing_apps[app_name]["total_time_seconds"] += app_data.get("time_spent_seconds", 0)
-            existing_apps[app_name]["total_mouse_movements"] += app_data.get("mouse_movements", 0)
-            existing_apps[app_name]["total_key_presses"] += app_data.get("key_presses", 0)
-            existing_apps[app_name]["last_seen"] = timestamp
-            
-            if app_data.get("window_title"):
-                if "window_titles" not in existing_apps[app_name]:
-                    existing_apps[app_name]["window_titles"] = []
-                if app_data["window_title"] not in existing_apps[app_name]["window_titles"]:
-                    existing_apps[app_name]["window_titles"].append(app_data["window_title"])
-            
-            if app_data.get("url"):
-                if "urls" not in existing_apps[app_name]:
-                    existing_apps[app_name]["urls"] = []
-                if app_data["url"] not in existing_apps[app_name]["urls"]:
-                    existing_apps[app_name]["urls"].append(app_data["url"])
-        else:
-            new_app = {
-                "application": app_name,
-                "total_time_seconds": app_data.get("time_spent_seconds", 0),
-                "total_mouse_movements": app_data.get("mouse_movements", 0),
-                "total_key_presses": app_data.get("key_presses", 0),
-                "window_titles": [app_data["window_title"]] if app_data.get("window_title") else [],
-                "urls": [app_data["url"]] if app_data.get("url") else [],
-                "last_seen": timestamp
-            }
-            existing_apps[app_name] = new_app
-    
-    await db.activity_sessions.update_one(
-        {"_id": session_id},
-        {"$set": {"applications": list(existing_apps.values())}}
-    )
-
-async def update_daily_summary(employee_id: str, employee_email: str, date_str: str, db):
-    """Update daily summary by aggregating all sessions"""
-    from core.performance_config import config
-    
-    def is_productive_app(app_name: str) -> bool:
-        app_lower = app_name.lower()
-        return any(productive.lower() in app_lower for productive in config.PRODUCTIVE_APPS)
-    
-    sessions = await db.activity_sessions.find({
-        "employee_id": employee_id,
-        "date": date_str
-    }).to_list(length=None)
-    
-    if not sessions:
-        return
-    
-    total_active = sum(s.get("session_stats", {}).get("total_active_seconds", 0) for s in sessions)
-    total_idle = sum(s.get("session_stats", {}).get("total_idle_seconds", 0) for s in sessions)
-    total_mouse = sum(s.get("session_stats", {}).get("total_mouse_movements", 0) for s in sessions)
-    total_keys = sum(s.get("session_stats", {}).get("total_key_presses", 0) for s in sessions)
-    
-    app_map = {}
-    for session in sessions:
-        for app in session.get("applications", []):
-            app_name = app["application"]
-            if app_name in app_map:
-                app_map[app_name]["total_time_seconds"] += app["total_time_seconds"]
-                app_map[app_name]["total_mouse_movements"] += app["total_mouse_movements"]
-                app_map[app_name]["total_key_presses"] += app["total_key_presses"]
-                if session["session_number"] not in app_map[app_name]["sessions_used"]:
-                    app_map[app_name]["sessions_used"].append(session["session_number"])
-            else:
-                app_map[app_name] = {
-                    "application": app_name,
-                    "total_time_seconds": app["total_time_seconds"],
-                    "total_mouse_movements": app["total_mouse_movements"],
-                    "total_key_presses": app["total_key_presses"],
-                    "percentage_of_active_time": 0.0,
-                    "sessions_used": [session["session_number"]]
-                }
-    
-    for app in app_map.values():
-        if total_active > 0:
-            app["percentage_of_active_time"] = round(
-                (app["total_time_seconds"] / total_active) * 100, 2
-            )
-    
-    productive_time = sum(
-        app["total_time_seconds"]
-        for app in app_map.values()
-        if is_productive_app(app["application"])
-    )
-    unproductive_time = total_active - productive_time
-    
-    first_clock_in = min((s["clock_in_time"] for s in sessions), default=now_ist())
-    last_clock_out = max(
-        (s["clock_out_time"] for s in sessions if s.get("clock_out_time")),
-        default=now_ist()
-    )
-    
-    await db.activity_daily_summary.update_one(
-        {"employee_id": employee_id, "date": date_str},
-        {
-            "$set": {
-                "employee_email": employee_email,
-                "total_sessions": len(sessions),
-                "total_active_seconds": total_active,
-                "total_idle_seconds": total_idle,
-                "total_mouse_movements": total_mouse,
-                "total_key_presses": total_keys,
-                "applications": list(app_map.values()),
-                "productive_time_seconds": productive_time,
-                "unproductive_time_seconds": unproductive_time,
-                "productivity_percentage": round(
-                    (productive_time / total_active * 100) if total_active > 0 else 0, 2
-                ),
-                "first_clock_in": first_clock_in,
-                "last_clock_out": last_clock_out,
-                "last_updated": now_ist()
-            }
-        },
-        upsert=True
-    )
-
-# ============= REST ENDPOINTS =============
-
-@router.post("/command/{employee_id}")
-async def send_command_to_agent(
-    employee_id: str,
-    command: str,
-    params: dict = None,
-    current_user: dict = Depends(get_current_super_admin),
-    db = Depends(get_database)
-):
-    """Send command to specific agent (CEO only)"""
-    
-    if not agent_manager.is_agent_online(employee_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Agent is not online"
-        )
-    
-    success = await agent_manager.send_command(employee_id, command, params or {})
-    
-    return {
-        "success": success,
-        "message": f"Command '{command}' sent to agent" if success else "Failed to send command"
-    }
-
-@router.post("/notify/{employee_id}")
-async def send_notification_to_agent(
-    employee_id: str,
-    notification: dict,
-    current_user: dict = Depends(get_current_user),
-    db = Depends(get_database)
-):
-    """Send notification to specific agent"""
-    
-    if not agent_manager.is_agent_online(employee_id):
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Agent is not online"
-        )
-    
-    success = await agent_manager.send_notification(employee_id, notification)
-    
-    return {
-        "success": success,
-        "message": "Notification sent" if success else "Failed to send notification"
-    }
-
-@router.get("/online")
-async def get_online_agents(
-    current_user: dict = Depends(get_current_super_admin),
-    db = Depends(get_database)
-):
-    """Get list of online agents (CEO only)"""
-    
-    return {
-        "count": agent_manager.get_agent_count(),
-        "agents": agent_manager.get_online_agents()
-    }
+            pass  # Already closed or error during close - safe to ignore

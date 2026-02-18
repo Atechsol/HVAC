@@ -52,7 +52,7 @@ async def get_or_create_leave_balance(user_id: str, year: int, db):
             "personal_used": 0.0,
             "personal_remaining": 5.0,
             "emergency_used": 0.0,
-            "created_at": datetime.utcnow(),
+            "created_at": datetime.now(),
             "updated_at": None
         }
         result = await db.leave_balances.insert_one(new_balance)
@@ -115,7 +115,7 @@ async def update_leave_balance(user_id: str, leave_type: str, days: float, opera
                 {"$set": {
                     "vacation_used": new_used,
                     "vacation_remaining": new_remaining,
-                    "updated_at": datetime.utcnow()
+                    "updated_at": datetime.now()
                 }}
             )
         elif leave_type == "sick":
@@ -126,7 +126,7 @@ async def update_leave_balance(user_id: str, leave_type: str, days: float, opera
                 {"$set": {
                     "sick_used": new_used,
                     "sick_remaining": new_remaining,
-                    "updated_at": datetime.utcnow()
+                    "updated_at": datetime.now()
                 }}
             )
         elif leave_type == "personal":
@@ -137,7 +137,7 @@ async def update_leave_balance(user_id: str, leave_type: str, days: float, opera
                 {"$set": {
                     "personal_used": new_used,
                     "personal_remaining": new_remaining,
-                    "updated_at": datetime.utcnow()
+                    "updated_at": datetime.now()
                 }}
             )
         elif leave_type == "emergency":
@@ -146,7 +146,7 @@ async def update_leave_balance(user_id: str, leave_type: str, days: float, opera
                 {"_id": balance["_id"]},
                 {"$set": {
                     "emergency_used": new_used,
-                    "updated_at": datetime.utcnow()
+                    "updated_at": datetime.now()
                 }}
             )
     elif operation == "restore":
@@ -159,7 +159,7 @@ async def update_leave_balance(user_id: str, leave_type: str, days: float, opera
                 {"$set": {
                     "vacation_used": new_used,
                     "vacation_remaining": new_remaining,
-                    "updated_at": datetime.utcnow()
+                    "updated_at": datetime.now()
                 }}
             )
         # Similar for other types...
@@ -258,7 +258,7 @@ async def submit_leave_request(
         "decided_by": None,
         "team_capacity_impact": None,
         "conflicting_tasks": conflicting_tasks,
-        "created_at": datetime.utcnow(),
+        "created_at": datetime.now(),
         "updated_at": None,
         "approved_at": None
     }
@@ -274,7 +274,7 @@ async def submit_leave_request(
         "content": f"Leave request submitted by {current_user['full_name']}\nType: {leave_data.leave_type.title()}\nDates: {leave_data.start_date} to {leave_data.end_date}\nDays: {total_days}\nConflicting tasks: {conflicting_tasks}",
         "leave_request_id": request_id,
         "is_read": False,
-        "created_at": datetime.utcnow()
+        "created_at": datetime.now()
     }
     await db.messages.insert_one(notification)
     
@@ -290,7 +290,7 @@ async def submit_leave_request(
             "start_date": str(leave_data.start_date),
             "end_date": str(leave_data.end_date)
         },
-        "timestamp": datetime.utcnow()
+        "timestamp": datetime.now()
     })
     
     return LeaveRequestResponse(
@@ -475,7 +475,7 @@ async def cancel_leave_request(
             "leave_type": request["leave_type"],
             "start_date": str(request["start_date"])
         },
-        "timestamp": datetime.utcnow()
+        "timestamp": datetime.now()
     })
     
     return {"message": "Leave request cancelled successfully"}

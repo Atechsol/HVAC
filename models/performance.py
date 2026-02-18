@@ -38,8 +38,8 @@ class PerformanceScore(BaseModel):
     tier_percentile: Optional[float] = None  # 0-100 (higher is better)
     
     # Metadata
-    last_calculated: datetime = datetime.utcnow()
+    last_calculated: datetime = datetime.now()
     calculation_version: str = "1.0"  # Track config version
     
-    created_at: datetime = datetime.utcnow()
+    created_at: datetime = datetime.now()
     updated_at: Optional[datetime] = None

@@ -346,10 +346,10 @@ async def recommend_leave_request(
     update_data = {
         "team_lead_recommendation": recommendation_data.recommendation,
         "team_lead_notes": recommendation_data.notes,
-        "team_lead_reviewed_at": datetime.utcnow(),
+        "team_lead_reviewed_at": datetime.now(),
         "team_capacity_impact": team_capacity_impact,
         "status": "recommended",  # Move to next stage
-        "updated_at": datetime.utcnow()
+        "updated_at": datetime.now()
     }
     
     await db.leave_requests.update_one(
@@ -373,7 +373,7 @@ async def recommend_leave_request(
         "content": f"Leave request forwarded by {current_user['full_name']}\nEmployee: {employee['full_name'] if employee else 'Unknown'}\nRecommendation: {recommendation_text}\nType: {request['leave_type'].title()}\nDates: {request['start_date']} to {request['end_date']}\nDays: {request['total_days']}\nTeam Impact: {team_capacity_impact}\nNotes: {recommendation_data.notes or 'None'}",
         "leave_request_id": request_id,
         "is_read": False,
-        "created_at": datetime.utcnow()
+        "created_at": datetime.now()
     }
     await db.messages.insert_one(notification)
     
@@ -384,7 +384,7 @@ async def recommend_leave_request(
         "content": f"Your leave request has been reviewed by Team Lead\nRecommendation: {recommendation_text}\nForwarded to CEO for final approval",
         "leave_request_id": request_id,
         "is_read": False,
-        "created_at": datetime.utcnow()
+        "created_at": datetime.now()
     }
     await db.messages.insert_one(employee_notification)
     
@@ -398,7 +398,7 @@ async def recommend_leave_request(
             "recommendation": recommendation_data.recommendation,
             "team_capacity_impact": team_capacity_impact
         },
-        "timestamp": datetime.utcnow()
+        "timestamp": datetime.now()
     })
     
     # Get updated request

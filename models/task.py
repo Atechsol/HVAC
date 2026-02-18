@@ -23,7 +23,7 @@ class Task(BaseModel):
     
     # Dates
     due_date: Optional[datetime] = None
-    created_at: datetime = datetime.utcnow()
+    created_at: datetime = datetime.now()
     started_at: Optional[datetime] = None  # When employee starts
     submitted_at: Optional[datetime] = None  # When employee submits for review
     completed_at: Optional[datetime] = None  # When team lead approves

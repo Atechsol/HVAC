@@ -1,3 +1,5 @@
+# Backend/models/user.py
+
 from pydantic import BaseModel, EmailStr, Field
 from typing import Optional, List
 from datetime import datetime
@@ -42,8 +44,8 @@ class UserInDB(UserBase):
     """User model stored in database"""
     id: PyObjectId = Field(default_factory=PyObjectId, alias="_id")
     hashed_password: str
-    created_at: datetime = Field(default_factory=datetime.utcnow)
-    updated_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=datetime.now)
+    updated_at: datetime = Field(default_factory=datetime.now)
     created_by: Optional[str] = None
     managed_teams: List[str] = []  # For team_leads only
     
@@ -51,3 +53,6 @@ class UserInDB(UserBase):
         populate_by_name = True
         arbitrary_types_allowed = True
         json_encoders = {ObjectId: str}
+
+# ✅ ADD THIS: Alias for use in API routes
+User = UserInDB

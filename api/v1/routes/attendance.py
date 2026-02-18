@@ -11,6 +11,19 @@ from datetime import datetime, timedelta
 from websocket.agent_websocket_manager import agent_manager
 from services.attendance_service import AttendanceService
 
+
+
+import logging
+logging.basicConfig(
+    level=logging.INFO,
+    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+)
+logger = logging.getLogger(__name__)
+# Test log on module load
+logger.info("[ATTENDANCE] Module loaded - logger configured")
+
+
+
 router = APIRouter(prefix="/attendance", tags=["Attendance"])
 
 # ============= HELPER FUNCTIONS =============
@@ -54,7 +67,7 @@ async def check_in(
         user_email=current_user.get("email", ""),
         user_full_name=current_user.get("full_name", ""),
         user_role=current_user.get("role", "employee"),
-        source="desktop_app"  # Always desktop_app
+        source="desktop_app"
     )
     
     if not success:
@@ -62,6 +75,57 @@ async def check_in(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=error
         )
+    
+    # ===== Send start_tracking command to agent =====
+    employee_id = str(current_user["_id"])
+    employee_email = current_user.get("email", "")
+
+    # Enhanced logging for debugging
+    logger.info(f"[CHECK-IN] ========================================")
+    logger.info(f"[CHECK-IN] Employee: {employee_email}")
+    logger.info(f"[CHECK-IN] Employee ID: {employee_id}")
+    logger.info(f"[CHECK-IN] Checking agent online status...")
+
+    # Get list of online agents
+    online_agents = agent_manager.get_connected_agents()
+    logger.info(f"[CHECK-IN] Online agents count: {len(online_agents)}")
+    logger.info(f"[CHECK-IN] Online agent IDs: {online_agents}")
+
+    # Check if THIS agent is online
+    is_online = agent_manager.is_agent_online(employee_id)
+    logger.info(f"[CHECK-IN] Is agent {employee_id} online? {is_online}")
+
+    if is_online:
+        try:
+            logger.info(f"[CHECK-IN] Attempting to send start_tracking command...")
+            
+            command_sent = await agent_manager.send_command(
+                employee_id,
+                "start_tracking",
+                {
+                    "attendance_id": str(attendance_data["_id"]),
+                    "clock_in_time": attendance_data["login_time"].isoformat(),
+                    "date": attendance_data["date"],
+                    "session_number": 1  # Add session number
+                }
+            )
+            
+            if command_sent:
+                logger.info(f"[CHECK-IN] ✅ start_tracking command sent successfully to {employee_email}")
+            else:
+                logger.warning(f"[CHECK-IN] ⚠️ send_command returned False for {employee_email}")
+                
+        except Exception as e:
+            logger.error(f"[CHECK-IN] ❌ Exception sending command to agent: {e}")
+            import traceback
+            logger.error(traceback.format_exc())
+    else:
+        logger.warning(f"[CHECK-IN] ⚠️ Agent NOT online for {employee_email}")
+        logger.warning(f"[CHECK-IN] Expected ID: {employee_id}")
+        logger.warning(f"[CHECK-IN] Available IDs: {online_agents}")
+
+    logger.info(f"[CHECK-IN] ========================================")
+        
     
     return AttendanceResponse(
         id=str(attendance_data["_id"]),
@@ -90,6 +154,30 @@ async def check_out(
     Calculates total hours and marks as completed
     """
     service = AttendanceService(db)
+    
+    # ===== Send stop_tracking command BEFORE check-out =====
+    from websocket.agent_websocket_manager import agent_manager
+    
+    employee_id = str(current_user["_id"])
+    if agent_manager.is_agent_online(employee_id):
+        try:
+            command_sent = await agent_manager.send_command(
+                employee_id,
+                "stop_tracking",
+                {
+                    "clock_out_time": datetime.now().isoformat(),
+                }
+            )
+            if command_sent:
+                logger.info(f"[CHECK-OUT] ✅ Stop tracking command sent to agent")
+                # Wait for agent to send final data
+                import asyncio
+                await asyncio.sleep(3)
+            else:
+                logger.warning(f"[CHECK-OUT] ⚠️ Failed to send command to agent")
+        except Exception as e:
+            logger.error(f"[CHECK-OUT] ❌ Error sending command to agent: {e}")
+    
     
     success, attendance_data, error = await service.check_out(
         user_id=str(current_user["_id"]),
@@ -175,7 +263,7 @@ async def get_today_attendance(
     Get today's attendance records for current user
     Shows all check-ins/check-outs for today
     """
-    today = datetime.utcnow().strftime("%Y-%m-%d")
+    today = datetime.now().strftime("%Y-%m-%d")
     
     attendances = await db.attendance.find({
         "user_id": str(current_user["_id"]),
@@ -209,7 +297,7 @@ async def get_attendance_history(
     Get attendance history for current user
     Default last 30 days
     """
-    start_date = (datetime.utcnow() - timedelta(days=days)).strftime("%Y-%m-%d")
+    start_date = (datetime.now() - timedelta(days=days)).strftime("%Y-%m-%d")
     
     attendances = await db.attendance.find({
         "user_id": str(current_user["_id"]),
@@ -260,7 +348,7 @@ async def get_team_attendance_today(
     Get today's attendance for team members
     Team Lead sees their team, CEO sees all
     """
-    today = datetime.utcnow().strftime("%Y-%m-%d")
+    today = datetime.now().strftime("%Y-%m-%d")
     
     # Get team member IDs
     if current_user["role"] == "super_admin":
@@ -317,7 +405,7 @@ async def get_team_attendance_summary(
     Get attendance summary for team
     Shows checked in, checked out, active counts
     """
-    target_date = date if date else datetime.utcnow().strftime("%Y-%m-%d")
+    target_date = date if date else datetime.now().strftime("%Y-%m-%d")
     
     # Get team members
     if current_user["role"] == "super_admin":
@@ -410,7 +498,7 @@ async def get_all_attendance(
     Get all attendance records (CEO only)
     Filter by date and status
     """
-    target_date = date if date else datetime.utcnow().strftime("%Y-%m-%d")
+    target_date = date if date else datetime.now().strftime("%Y-%m-%d")
     
     query = {"date": target_date}
     if status_filter:
@@ -441,30 +529,3 @@ async def get_all_attendance(
         ))
     
     return result
-# ============= AGENT STATUS ENDPOINT =============
-
-@router.get("/agent-status")
-async def get_agent_status(
-    current_user: dict = Depends(get_current_user),
-    db = Depends(get_database)
-):
-    """
-    Check if desktop agent is online for current user
-    Used by frontend before allowing check-in
-    """
-    employee_id = str(current_user["_id"])
-    is_online = agent_manager.is_agent_online(employee_id)
-    
-    agent_info = None
-    if is_online:
-        agent_info = agent_manager.get_agent_info(employee_id)
-    
-    return {
-        "employee_id": employee_id,
-        "employee_email": current_user.get("email"),
-        "agent_online": is_online,
-        "agent_info": agent_info,
-        "message": "Agent is connected and ready" if is_online else "Agent is offline - please start the desktop application"
-    }
-    
-    

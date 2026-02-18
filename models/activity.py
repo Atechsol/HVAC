@@ -1,46 +1,95 @@
-from pydantic import BaseModel
-from typing import List, Optional
+# Backend/models/activity.py
+
+"""
+Activity Session Model with Daily Cumulative Tracking.
+All timestamps in IST (+5:30).
+"""
+
 from datetime import datetime
+from typing import Optional, List
+from pydantic import BaseModel, Field
+from bson import ObjectId
+
 
 class ApplicationActivity(BaseModel):
-    """Individual application usage in an activity snapshot"""
-    application: str
-    window_title: Optional[str] = None
-    url: Optional[str] = None
-    mouse_movements: int = 0
-    key_presses: int = 0
-    time_spent_seconds: int = 0
+    """Individual application activity within a session"""
+    application: str = Field(..., description="Application name (e.g., 'Code', 'Chrome (youtube.com)')")
+    window_title: str = Field(default="", description="Window title")
+    url: str = Field(default="", description="URL (if browser)")
+    mouse_movements: int = Field(default=0, ge=0)
+    key_presses: int = Field(default=0, ge=0)
+    time_spent_seconds: int = Field(default=0, ge=0)
 
-class ActivitySnapshot(BaseModel):
+
+class SessionStats(BaseModel):
+    """Statistics for current session only"""
+    total_active_seconds: int = Field(default=0, ge=0)
+    total_idle_seconds: int = Field(default=0, ge=0)
+    total_mouse_movements: int = Field(default=0, ge=0)
+    total_key_presses: int = Field(default=0, ge=0)
+    snapshot_count: int = Field(default=0, ge=0)
+
+
+class DailyCumulative(BaseModel):
+    """Cumulative statistics across all sessions for the day (IST)"""
+    total_active_seconds: int = Field(default=0, ge=0)
+    total_idle_seconds: int = Field(default=0, ge=0)
+    total_mouse_movements: int = Field(default=0, ge=0)
+    total_key_presses: int = Field(default=0, ge=0)
+    total_sessions: int = Field(default=0, ge=0)
+    total_snapshots: int = Field(default=0, ge=0)
+    first_clock_in: Optional[datetime] = Field(None, description="First clock-in of the day (IST)")
+    last_activity: Optional[datetime] = Field(None, description="Last activity time (IST)")
+
+
+class ActivitySession(BaseModel):
     """
-    Activity data sent from desktop agent every 10 seconds.
-    Stores both interval data and cumulative session/lifetime totals.
+    Activity Session Document.
+    Represents one work session with cumulative daily tracking.
+    All timestamps are in IST (UTC+5:30).
     """
-    employee_email: str
+    id: Optional[str] = Field(None, alias="_id")
     
-    # Timestamp
-    timestamp: datetime = datetime.utcnow()
-    recorded_at: datetime = datetime.utcnow()
+    # Employee & Session
+    employee_id: str = Field(..., description="Employee MongoDB ObjectId")
+    employee_email: str = Field(..., description="Employee email")
+    date: str = Field(..., description="Session date in IST (YYYY-MM-DD)")
+    session_number: int = Field(..., ge=1, description="Session number for the day")
     
-    # Current state
-    is_idle: bool = False
-    current_application: Optional[str] = None
+    # Session Timing (IST)
+    clock_in_time: datetime = Field(..., description="Clock-in time (IST)")
+    clock_out_time: Optional[datetime] = Field(None, description="Clock-out time (IST)")
+    status: str = Field(default="active", description="Session status: 'active' | 'completed'")
     
-    # Interval data (this 10-second snapshot)
-    applications: List[ApplicationActivity] = []
-    applications_total_time_seconds: int = 0
+    # Current Session Stats
+    session_stats: SessionStats = Field(default_factory=SessionStats)
     
-    # Lifetime cumulative (across all sessions)
-    idle_time_seconds: int = 0  # Total idle time ever
-    active_time_seconds: int = 0  # Total active time ever
-    total_mouse_movements: int = 0  # Total mouse movements ever
-    total_key_presses: int = 0  # Total key presses ever
+    # Daily Cumulative (across all sessions today)
+    daily_cumulative: DailyCumulative = Field(default_factory=DailyCumulative)
     
-    # Current session data (this login session)
-    idle_time: int = 0  # Idle time this session
-    active_time: int = 0  # Active time this session
-    mouse_events: int = 0  # Mouse events this session
-    keyboard_events: int = 0  # Keyboard events this session
+    # Application Breakdown (for this session)
+    applications: List[ApplicationActivity] = Field(default_factory=list)
     
-    # Metadata
-    agent_version: Optional[str] = None
+    # Timestamps (IST)
+    created_at: datetime = Field(default_factory=lambda: datetime.now())
+    updated_at: datetime = Field(default_factory=lambda: datetime.now())
+    last_activity_time: datetime = Field(default_factory=lambda: datetime.now())
+    
+    class Config:
+        json_encoders = {
+            ObjectId: str,
+            datetime: lambda dt: dt.isoformat()
+        }
+        populate_by_name = True
+
+
+class ActivitySessionDB(ActivitySession):
+    """Database representation with ObjectId"""
+    id: ObjectId = Field(default_factory=ObjectId, alias="_id")
+    
+    class Config:
+        arbitrary_types_allowed = True
+        json_encoders = {
+            ObjectId: str,
+            datetime: lambda dt: dt.isoformat()
+        }

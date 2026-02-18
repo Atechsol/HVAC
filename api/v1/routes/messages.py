@@ -125,7 +125,7 @@ async def websocket_endpoint(
                 # Keepalive
                 await manager.send_personal_message(user_id, {
                     "type": "pong",
-                    "timestamp": datetime.utcnow().isoformat()
+                    "timestamp": datetime.now().isoformat()
                 })
             
             elif message_type == "typing":
@@ -144,7 +144,7 @@ async def websocket_endpoint(
                 if message_id:
                     await db.messages.update_one(
                         {"_id": ObjectId(message_id), "to_user": user_id},
-                        {"$set": {"is_read": True, "read_at": datetime.utcnow()}}
+                        {"$set": {"is_read": True, "read_at": datetime.now()}}
                     )
                     
                     # Notify sender that message was read
@@ -154,7 +154,7 @@ async def websocket_endpoint(
                             "type": "message_read",
                             "message_id": message_id,
                             "read_by": user_id,
-                            "read_at": datetime.utcnow().isoformat()
+                            "read_at": datetime.now().isoformat()
                         })
     
     except WebSocketDisconnect:
@@ -194,7 +194,7 @@ async def send_message(
         "thread_root_id": None,
         "is_read": False,
         "read_at": None,
-        "created_at": datetime.utcnow(),
+        "created_at": datetime.now(),
         "updated_at": None,
         "is_deleted": False,
         "deleted_at": None
@@ -232,7 +232,7 @@ async def send_message(
             "to_user": message_data.to_user,
             "has_context": bool(message_data.task_id or message_data.project_id or message_data.leave_request_id)
         },
-        "timestamp": datetime.utcnow()
+        "timestamp": datetime.now()
     })
     
     return message_response
@@ -432,7 +432,7 @@ async def mark_message_as_read(
     
     await db.messages.update_one(
         {"_id": ObjectId(message_id)},
-        {"$set": {"is_read": True, "read_at": datetime.utcnow()}}
+        {"$set": {"is_read": True, "read_at": datetime.now()}}
     )
     
     # Notify sender via WebSocket
@@ -441,7 +441,7 @@ async def mark_message_as_read(
             "type": "message_read",
             "message_id": message_id,
             "read_by": str(current_user["_id"]),
-            "read_at": datetime.utcnow().isoformat()
+            "read_at": datetime.now().isoformat()
         })
     
     return {"message": "Message marked as read"}
@@ -477,7 +477,7 @@ async def delete_message(
     
     await db.messages.update_one(
         {"_id": ObjectId(message_id)},
-        {"$set": {"is_deleted": True, "deleted_at": datetime.utcnow()}}
+        {"$set": {"is_deleted": True, "deleted_at": datetime.now()}}
     )
     
     return {"message": "Message deleted"}

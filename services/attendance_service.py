@@ -263,6 +263,12 @@ class AttendanceService:
                 from dateutil import parser
                 end_time = parser.parse(end_time)
             
+            # Make both timezone-aware (IST) or both naive
+            if start_time.tzinfo is None and end_time.tzinfo is not None:
+                start_time = start_time.replace(tzinfo=IST)
+            elif start_time.tzinfo is not None and end_time.tzinfo is None:
+                end_time = end_time.replace(tzinfo=IST)
+            
             time_diff = end_time - start_time
             total_seconds = int(time_diff.total_seconds())
             hours = total_seconds / 3600
