@@ -490,13 +490,17 @@ async def update_task(
         update_data["assigned_to"] = task_data.assigned_to
     
     if task_data.checkpoint_id is not None:
-        # Verify checkpoint exists
-        if not await verify_checkpoint_exists(task["project_id"], task_data.checkpoint_id, db):
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Checkpoint not found"
-            )
-        update_data["checkpoint_id"] = task_data.checkpoint_id
+        # Allow empty string to remove checkpoint
+        if task_data.checkpoint_id == "":
+            update_data["checkpoint_id"] = None
+        else:
+            # Verify checkpoint exists only if provided
+            if not await verify_checkpoint_exists(task["project_id"], task_data.checkpoint_id, db):
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Checkpoint not found in this project"
+                )
+            update_data["checkpoint_id"] = task_data.checkpoint_id
     
     if task_data.due_date is not None:
         update_data["due_date"] = task_data.due_date

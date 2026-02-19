@@ -42,7 +42,7 @@ async def verify_team_lead_project_access(project_id: str, team_lead_id: str, db
     except:
         return False
 
-async def calculate_project_progress(project: dict) -> float:
+def calculate_project_progress(project: dict) -> float:
     """Calculate project progress based on completed checkpoints"""
     if not project.get("checkpoints"):
         return 0.0
@@ -53,7 +53,7 @@ async def calculate_project_progress(project: dict) -> float:
     )
     return round(completed_percentage, 2)
 
-async def count_completed_checkpoints(project: dict) -> int:
+def count_completed_checkpoints(project: dict) -> int:
     """Count completed checkpoints"""
     if not project.get("checkpoints"):
         return 0
@@ -703,7 +703,7 @@ async def update_checkpoint_status(
     updated_project = await db.projects.find_one({"_id": ObjectId(project_id)})
     
     # Recalculate project progress
-    new_progress = await calculate_project_progress(updated_project)
+    new_progress = calculate_project_progress(updated_project)
     
     # Update project progress
     await db.projects.update_one(
@@ -844,7 +844,7 @@ async def delete_checkpoint(
     
     # Recalculate progress
     updated_project = await db.projects.find_one({"_id": ObjectId(project_id)})
-    new_progress = await calculate_project_progress(updated_project)
+    new_progress = calculate_project_progress(updated_project)
     
     await db.projects.update_one(
         {"_id": ObjectId(project_id)},

@@ -547,3 +547,413 @@ async def get_team_members_leave_balance(
             })
     
     return result
+
+
+
+# ============= TEAM LEAD PERSONAL LEAVE MANAGEMENT =============
+
+@router.get("/my-balance", response_model=LeaveBalanceResponse)
+async def get_my_leave_balance(
+    current_user: dict = Depends(get_current_team_lead),
+    db = Depends(get_database)
+):
+    """
+    Get Team Lead's own leave balance
+    
+    **Summary:** Retrieve personal leave balance for logged-in Team Lead
+    
+    **Description:**
+    - Returns current year's leave balance
+    - Shows remaining days for each leave type
+    - Creates balance if doesn't exist for current year
+    - Used for TL's own leave application
+    
+    **Authorization:** Team Lead role required
+    
+    **Response Body:**
+    ```json
+    {
+        "user_id": "string",
+        "year": 2024,
+        "vacation_total": 15,
+        "vacation_used": 3,
+        "vacation_remaining": 12,
+        "sick_total": 10,
+        "sick_used": 0,
+        "sick_remaining": 10,
+        "personal_total": 5,
+        "personal_used": 1,
+        "personal_remaining": 4,
+        "emergency_total": 3,
+        "emergency_used": 0
+    }
+    ```
+    
+    **Error Responses:**
+    - 401: Unauthorized (invalid/expired token)
+    - 403: Forbidden (user is not a Team Lead)
+    - 500: Internal server error
+    """
+    
+    try:
+        year = now_ist().year
+        user_id = str(current_user["_id"])
+        
+        # Get or create balance for current year
+        balance = await db.leave_balances.find_one({
+            "user_id": user_id,
+            "year": year
+        })
+        
+        if not balance:
+            # Create initial balance for Team Lead
+            # Team Leads typically get same allocation as employees
+            new_balance = {
+                "user_id": user_id,
+                "year": year,
+                "vacation_total": 15,
+                "vacation_used": 0,
+                "vacation_remaining": 15,
+                "sick_total": 10,
+                "sick_used": 0,
+                "sick_remaining": 10,
+                "personal_total": 5,
+                "personal_used": 0,
+                "personal_remaining": 5,
+                "emergency_used": 0,
+                "created_at": now_ist(),
+                "updated_at": None
+            }
+            
+            await db.leave_balances.insert_one(new_balance)
+            balance = new_balance
+        
+        return LeaveBalanceResponse(
+            user_id=balance["user_id"],
+            year=balance["year"],
+            vacation_total=balance["vacation_total"],
+            vacation_used=balance["vacation_used"],
+            vacation_remaining=balance["vacation_remaining"],
+            sick_total=balance["sick_total"],
+            sick_used=balance["sick_used"],
+            sick_remaining=balance["sick_remaining"],
+            personal_total=balance["personal_total"],
+            personal_used=balance["personal_used"],
+            personal_remaining=balance["personal_remaining"],
+            emergency_used=balance["emergency_used"],
+            created_at=balance["created_at"],
+            updated_at=balance.get("updated_at")
+        )
+        
+    except Exception as e:
+        # Log error for debugging
+        print(f"[ERROR] Failed to get leave balance for TL {current_user['_id']}: {str(e)}")
+        
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to retrieve leave balance. Please try again later."
+        )
+
+
+
+
+
+@router.get("/my-history", response_model=List[LeaveRequestResponse])
+async def get_my_leave_history(
+    status_filter: Optional[str] = None,
+    year: Optional[int] = None,
+    current_user: dict = Depends(get_current_team_lead),
+    db = Depends(get_database)
+):
+    """
+    Get Team Lead's own leave history
+    
+    **Summary:** Retrieve personal leave request history for logged-in Team Lead
+    
+    **Description:**
+    - Returns all leave requests created by this Team Lead
+    - Can filter by status and year
+    - Shows complete approval workflow
+    - Includes CEO decisions
+    
+    **Authorization:** Team Lead role required
+    
+    **Query Parameters:**
+    - status_filter: Optional[str] - Filter by status (pending_team_lead, recommended, approved, rejected)
+    - year: Optional[int] - Filter by year (default: current year)
+    
+    **Response Body:**
+    ```json
+    [
+        {
+            "id": "string",
+            "employee_id": "string",
+            "employee_name": "string",
+            "leave_type": "vacation",
+            "start_date": "2024-01-01",
+            "end_date": "2024-01-05",
+            "total_days": 5,
+            "status": "approved",
+            "created_at": "2023-12-15T10:00:00Z"
+        }
+    ]
+    ```
+    
+    **Error Responses:**
+    - 401: Unauthorized (invalid/expired token)
+    - 403: Forbidden (user is not a Team Lead)
+    - 500: Internal server error
+    """
+    
+    try:
+        # Query for Team Lead's own leave requests
+        query = {"employee_id": str(current_user["_id"])}
+        
+        if status_filter:
+            query["status"] = status_filter
+        
+        if year:
+            # Filter by year of start_date
+            start_of_year = datetime(year, 1, 1).date()
+            end_of_year = datetime(year, 12, 31).date()
+            query["start_date"] = {"$gte": start_of_year, "$lte": end_of_year}
+        
+        requests = await db.leave_requests.find(query).sort("created_at", -1).to_list(length=None)
+        
+        result = []
+        for req in requests:
+            # Get team lead details (who reviewed)
+            team_lead = None
+            team_lead_name = "Pending"
+            if req.get("team_lead_id"):
+                team_lead = await get_user_details(req["team_lead_id"], db)
+                team_lead_name = team_lead["full_name"] if team_lead else "Team Lead"
+            
+            # Get CEO details (who decided)
+            decided_by_name = None
+            if req.get("decided_by"):
+                decider = await get_user_details(req["decided_by"], db)
+                decided_by_name = decider["full_name"] if decider else "CEO"
+            
+            # Calculate days until leave
+            days_until_leave = None
+            is_past = False
+            if req["start_date"] >= date.today():
+                days_until_leave = (req["start_date"] - date.today()).days
+            else:
+                is_past = True
+            
+            result.append(LeaveRequestResponse(
+                id=str(req["_id"]),
+                employee_id=req["employee_id"],
+                employee_name=current_user["full_name"],
+                team_lead_id=req.get("team_lead_id"),
+                team_lead_name=team_lead_name,
+                leave_type=req["leave_type"],
+                start_date=req["start_date"],
+                end_date=req["end_date"],
+                total_days=req["total_days"],
+                reason=req["reason"],
+                status=req["status"],
+                team_lead_recommendation=req.get("team_lead_recommendation"),
+                team_lead_notes=req.get("team_lead_notes"),
+                team_lead_reviewed_at=req.get("team_lead_reviewed_at"),
+                ceo_decision=req.get("ceo_decision"),
+                ceo_notes=req.get("ceo_notes"),
+                ceo_decided_at=req.get("ceo_decided_at"),
+                decided_by_name=decided_by_name,
+                team_capacity_impact=req.get("team_capacity_impact"),
+                conflicting_tasks=req.get("conflicting_tasks"),
+                created_at=req["created_at"],
+                updated_at=req.get("updated_at"),
+                approved_at=req.get("approved_at"),
+                is_past=is_past,
+                days_until_leave=days_until_leave
+            ))
+        
+        return result
+        
+    except Exception as e:
+        # Log error for debugging
+        print(f"[ERROR] Failed to get leave history for TL {current_user['_id']}: {str(e)}")
+        
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to retrieve leave history. Please try again later."
+        )
+
+
+
+
+
+@router.post("/apply", response_model=LeaveRequestResponse, status_code=status.HTTP_201_CREATED)
+async def apply_for_leave_as_team_lead(
+    leave_data: dict,
+    current_user: dict = Depends(get_current_team_lead),
+    db = Depends(get_database)
+):
+    """
+    Team Lead applies for leave
+    
+    **Summary:** Create leave request for Team Lead (goes directly to CEO)
+    
+    **Description:**
+    - Team Leads apply for their own leave
+    - Request goes directly to CEO for approval
+    - No team lead review needed (they are the team lead!)
+    - Validates leave balance before creating request
+    
+    **Authorization:** Team Lead role required
+    
+    **Request Body:**
+    ```json
+    {
+        "leave_type": "vacation",
+        "start_date": "2024-01-01",
+        "end_date": "2024-01-05",
+        "reason": "Family vacation"
+    }
+    ```
+    
+    **Response:** LeaveRequestResponse object
+    
+    **Error Responses:**
+    - 400: Invalid data or insufficient leave balance
+    - 401: Unauthorized
+    - 403: Forbidden
+    - 500: Internal server error
+    """
+    
+    try:
+        # Parse dates
+        start_date = parse_ist_datetime(leave_data["start_date"]).date()
+        end_date = parse_ist_datetime(leave_data["end_date"]).date()
+        leave_type = leave_data["leave_type"]
+        reason = leave_data["reason"]
+        
+        # Calculate total days
+        total_days = (end_date - start_date).days + 1
+        
+        if total_days <= 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="End date must be after start date"
+            )
+        
+        # Check leave balance for non-emergency leaves
+        if leave_type != "emergency":
+            year = now_ist().year
+            balance = await db.leave_balances.find_one({
+                "user_id": str(current_user["_id"]),
+                "year": year
+            })
+            
+            if not balance:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Leave balance not found. Contact administrator."
+                )
+            
+            balance_field = f"{leave_type}_remaining"
+            remaining = balance.get(balance_field, 0)
+            
+            if remaining < total_days:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Insufficient {leave_type} leave balance. Remaining: {remaining} days, Requested: {total_days} days"
+                )
+        
+        # Get CEO for direct approval
+        ceo = await db.users.find_one({"role": "super_admin", "is_active": True})
+        if not ceo:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail="No active CEO found in system"
+            )
+        
+        # Create leave request (goes directly to CEO)
+        new_request = {
+            "employee_id": str(current_user["_id"]),
+            "team_lead_id": str(ceo["_id"]),  # CEO acts as "team lead" for TLs
+            "leave_type": leave_type,
+            "start_date": start_date,
+            "end_date": end_date,
+            "total_days": total_days,
+            "reason": reason,
+            "status": "recommended",  # Skip team lead review, go straight to CEO
+            "team_lead_recommendation": "approve",  # Auto-recommend for TL
+            "team_lead_notes": "Team Lead self-application - forwarded to CEO",
+            "team_lead_reviewed_at": now_ist(),
+            "created_at": now_ist(),
+            "updated_at": None,
+            "ceo_decision": None,
+            "ceo_notes": None,
+            "ceo_decided_at": None,
+            "decided_by": None,
+            "approved_at": None
+        }
+        
+        result = await db.leave_requests.insert_one(new_request)
+        request_id = str(result.inserted_id)
+        
+        # Notify CEO
+        notification = {
+            "from_user": str(current_user["_id"]),
+            "to_user": str(ceo["_id"]),
+            "content": f"Leave request from Team Lead: {current_user['full_name']}\nType: {leave_type.title()}\nDates: {start_date} to {end_date}\nDays: {total_days}\nReason: {reason}",
+            "leave_request_id": request_id,
+            "is_read": False,
+            "created_at": now_ist()
+        }
+        await db.messages.insert_one(notification)
+        
+        # Create audit log
+        await db.audit_logs.insert_one({
+            "action_type": "leave_request_created",
+            "performed_by": str(current_user["_id"]),
+            "user_role": current_user["role"],
+            "details": {
+                "leave_request_id": request_id,
+                "leave_type": leave_type,
+                "total_days": total_days,
+                "is_team_lead": True
+            },
+            "timestamp": now_ist()
+        })
+        
+        return LeaveRequestResponse(
+            id=request_id,
+            employee_id=new_request["employee_id"],
+            employee_name=current_user["full_name"],
+            team_lead_id=new_request["team_lead_id"],
+            team_lead_name="CEO",
+            leave_type=new_request["leave_type"],
+            start_date=new_request["start_date"],
+            end_date=new_request["end_date"],
+            total_days=new_request["total_days"],
+            reason=new_request["reason"],
+            status=new_request["status"],
+            team_lead_recommendation=new_request.get("team_lead_recommendation"),
+            team_lead_notes=new_request.get("team_lead_notes"),
+            team_lead_reviewed_at=new_request.get("team_lead_reviewed_at"),
+            ceo_decision=new_request.get("ceo_decision"),
+            ceo_notes=new_request.get("ceo_notes"),
+            ceo_decided_at=new_request.get("ceo_decided_at"),
+            decided_by_name=None,
+            team_capacity_impact=None,
+            conflicting_tasks=None,
+            created_at=new_request["created_at"],
+            updated_at=new_request.get("updated_at"),
+            approved_at=new_request.get("approved_at")
+        )
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        # Log error for debugging
+        print(f"[ERROR] Failed to create leave request for TL {current_user['_id']}: {str(e)}")
+        
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to create leave request. Please try again later."
+        )
