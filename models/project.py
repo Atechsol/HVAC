@@ -9,7 +9,7 @@ class ProjectDocument(BaseModel):
     file_size: Optional[int] = None
     file_type: Optional[str] = None
     uploaded_by: str  # User ID
-    uploaded_at: datetime = datetime.utcnow()
+    uploaded_at: datetime = datetime.now()
 
 class ProjectCheckpoint(BaseModel):
     """Checkpoint embedded in project (like BA milestones)"""
@@ -23,7 +23,7 @@ class ProjectCheckpoint(BaseModel):
     notes: Optional[str] = None
     order: int = 1
     target_date: Optional[datetime] = None
-    created_at: datetime = datetime.utcnow()
+    created_at: datetime = datetime.now()
     updated_at: Optional[datetime] = None
 
 class Project(BaseModel):
@@ -49,7 +49,7 @@ class Project(BaseModel):
     start_date: Optional[datetime] = None
     due_date: Optional[datetime] = None
     completion_date: Optional[datetime] = None
-    created_at: datetime = datetime.utcnow()
+    created_at: datetime = datetime.now()
     updated_at: Optional[datetime] = None
     
     # Progress tracking (auto-calculated from checkpoints)

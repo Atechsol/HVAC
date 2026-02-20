@@ -8,6 +8,7 @@ from schemas.team import (
 from bson import ObjectId
 from typing import List, Optional
 from datetime import datetime
+from utils.timezone import now_ist, get_ist_date_string, parse_ist_datetime
 
 router = APIRouter(prefix="/teams", tags=["Teams"])
 
@@ -126,7 +127,7 @@ async def create_team(
         "created_by": str(current_user["_id"]),
         "members": validated_members,
         "is_active": True,
-        "created_at": datetime.utcnow(),
+        "created_at": now_ist(),
         "updated_at": None
     }
     
@@ -152,7 +153,7 @@ async def create_team(
             "team_lead_id": team_data.team_lead_id,
             "members_count": len(validated_members)
         },
-        "timestamp": datetime.utcnow()
+        "timestamp": now_ist()
     })
     
     return TeamResponse(
@@ -358,7 +359,7 @@ async def update_team(
         update_data["is_active"] = team_data.is_active
     
     if update_data:
-        update_data["updated_at"] = datetime.utcnow()
+        update_data["updated_at"] = now_ist()
         await db.teams.update_one(
             {"_id": ObjectId(team_id)},
             {"$set": update_data}
@@ -372,7 +373,7 @@ async def update_team(
                 "team_id": team_id,
                 "updated_fields": list(update_data.keys())
             },
-            "timestamp": datetime.utcnow()
+            "timestamp": now_ist()
         })
     
     updated_team = await db.teams.find_one({"_id": ObjectId(team_id)})
@@ -419,7 +420,7 @@ async def delete_team(
     # Soft delete (deactivate)
     await db.teams.update_one(
         {"_id": ObjectId(team_id)},
-        {"$set": {"is_active": False, "updated_at": datetime.utcnow()}}
+        {"$set": {"is_active": False, "updated_at": now_ist()}}
     )
     
     await remove_team_from_lead(team["team_lead_id"], team_id, db)
@@ -439,7 +440,7 @@ async def delete_team(
             "team_id": team_id,
             "team_name": team["team_name"]
         },
-        "timestamp": datetime.utcnow()
+        "timestamp": now_ist()
     })
     
     return {"message": "Team deactivated successfully"}
@@ -504,7 +505,7 @@ async def add_team_member(
         {"_id": ObjectId(team_id)},
         {
             "$addToSet": {"members": member_data.employee_id},
-            "$set": {"updated_at": datetime.utcnow()}
+            "$set": {"updated_at": now_ist()}
         }
     )
     
@@ -519,7 +520,7 @@ async def add_team_member(
             "team_id": team_id,
             "team_name": team["team_name"]
         },
-        "timestamp": datetime.utcnow()
+        "timestamp": now_ist()
     })
     
     return await get_team_details(team_id, current_user, db)
@@ -557,7 +558,7 @@ async def remove_team_member(
         {"_id": ObjectId(team_id)},
         {
             "$pull": {"members": employee_id},
-            "$set": {"updated_at": datetime.utcnow()}
+            "$set": {"updated_at": now_ist()}
         }
     )
     
@@ -572,7 +573,7 @@ async def remove_team_member(
             "team_id": team_id,
             "team_name": team["team_name"]
         },
-        "timestamp": datetime.utcnow()
+        "timestamp": now_ist()
     })
     
     return {"message": "Team member removed successfully"}
@@ -618,3 +619,4 @@ async def get_team_members(
             ))
     
     return members_details
+

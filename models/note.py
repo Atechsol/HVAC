@@ -24,7 +24,7 @@ class Note(BaseModel):
     is_pinned: bool = False
     
     # Metadata
-    created_at: datetime = datetime.utcnow()
+    created_at: datetime = datetime.now()
     updated_at: Optional[datetime] = None
     deleted_at: Optional[datetime] = None
     is_deleted: bool = False

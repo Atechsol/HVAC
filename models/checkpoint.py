@@ -27,5 +27,5 @@ class Checkpoint(BaseModel):
     
     # Dates
     target_date: Optional[datetime] = None  # When this should be done
-    created_at: datetime = datetime.utcnow()
+    created_at: datetime = datetime.now()
     updated_at: Optional[datetime] = None

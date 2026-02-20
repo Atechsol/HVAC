@@ -1,4 +1,6 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+# Backend/api/v1/routes/attendance.py
+
+from fastapi import APIRouter, Depends, HTTPException, status, Query
 from api.v1.deps import get_current_user, get_current_super_admin, get_current_team_lead_or_super_admin
 from db.mongo import get_database
 from schemas.attendance import (
@@ -7,46 +9,59 @@ from schemas.attendance import (
 )
 from bson import ObjectId
 from typing import List, Optional
-from datetime import datetime, timedelta
+from datetime import timedelta
 from websocket.agent_websocket_manager import agent_manager
 from services.attendance_service import AttendanceService
 
+# ✅ USE CENTRALIZED TIMEZONE UTILITIES
+from utils.timezone import now_ist, get_ist_date_string, mongodb_to_ist
+
+import logging
+logger = logging.getLogger(__name__)
+
 router = APIRouter(prefix="/attendance", tags=["Attendance"])
 
-# ============= HELPER FUNCTIONS =============
 
-async def get_user_details(user_id: str, db) -> dict:
-    """Helper to get user details"""
-    try:
-        user = await db.users.find_one({"_id": ObjectId(user_id)})
-        return user
-    except:
-        return None
+# ==================== HELPER FUNCTION ====================
 
-def calculate_hours(login_time: datetime, logout_time: datetime) -> float:
-    """Calculate hours between two datetimes"""
-    if isinstance(login_time, str):
-        from dateutil import parser
-        login_time = parser.parse(login_time)
-    if isinstance(logout_time, str):
-        from dateutil import parser
-        logout_time = parser.parse(logout_time)
+def convert_attendance_to_response(att: dict, user_name: str = None, user_email: str = None) -> AttendanceResponse:
+    """
+    Helper to convert attendance document to response with IST timestamps.
     
-    time_diff = logout_time - login_time
-    total_seconds = int(time_diff.total_seconds())
-    return round(total_seconds / 3600, 2)
+    Args:
+        att: Attendance document from MongoDB
+        user_name: Optional user name (if not in document)
+        user_email: Optional user email (if not in document)
+    
+    Returns:
+        AttendanceResponse with IST timestamps
+    """
+    # ✅ Convert MongoDB UTC timestamps to IST
+    login_time_ist = mongodb_to_ist(att["login_time"]) if att.get("login_time") else None
+    logout_time_ist = mongodb_to_ist(att["logout_time"]) if att.get("logout_time") else None
+    
+    return AttendanceResponse(
+        id=str(att["_id"]),
+        user_id=att["user_id"],
+        user_name=user_name or att.get("user_full_name", "Unknown"),
+        user_email=user_email or att.get("user_email", "Unknown"),
+        login_time=login_time_ist,  # ✅ IST datetime
+        logout_time=logout_time_ist,  # ✅ IST datetime
+        total_hours=att.get("total_hours"),
+        date=att["date"],
+        status=att["status"],
+        notes=att.get("notes")
+    )
 
-# ============= UPDATED CHECK-IN ENDPOINT =============
+
+# ==================== CHECK-IN ====================
 
 @router.post("/check-in", response_model=AttendanceResponse)
 async def check_in(
     current_user: dict = Depends(get_current_user),
     db = Depends(get_database)
 ):
-    """
-    Employee checks in to start work day
-    Creates attendance record with active status
-    """
+    """Employee checks in to start work day"""
     service = AttendanceService(db)
     
     success, attendance_data, error = await service.check_in(
@@ -54,21 +69,38 @@ async def check_in(
         user_email=current_user.get("email", ""),
         user_full_name=current_user.get("full_name", ""),
         user_role=current_user.get("role", "employee"),
-        source="desktop_app"  # Always desktop_app
+        source="desktop_app"
     )
     
     if not success:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=error
-        )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error)
     
+    # Send start_tracking command to agent
+    employee_id = str(current_user["_id"])
+    
+    if agent_manager.is_agent_online(employee_id):
+        try:
+            await agent_manager.send_command(
+                employee_id,
+                "start_tracking",
+                {
+                    "attendance_id": str(attendance_data["_id"]),
+                    "clock_in_time": attendance_data["login_time"].isoformat(),
+                    "date": attendance_data["date"],
+                    "session_number": 1
+                }
+            )
+            logger.info(f"[CHECK-IN] ✅ Start tracking command sent")
+        except Exception as e:
+            logger.error(f"[CHECK-IN] Error sending command: {e}")
+    
+    # ✅ attendance_data already has IST timestamps from service
     return AttendanceResponse(
         id=str(attendance_data["_id"]),
         user_id=attendance_data["user_id"],
         user_name=current_user.get("full_name"),
         user_email=current_user.get("email"),
-        login_time=attendance_data["login_time"],
+        login_time=attendance_data["login_time"], 
         logout_time=None,
         total_hours=None,
         date=attendance_data["date"],
@@ -77,7 +109,7 @@ async def check_in(
     )
 
 
-# ============= UPDATED CHECK-OUT ENDPOINT =============
+# ==================== CHECK-OUT ====================
 
 @router.post("/check-out", response_model=AttendanceResponse)
 async def check_out(
@@ -85,11 +117,25 @@ async def check_out(
     current_user: dict = Depends(get_current_user),
     db = Depends(get_database)
 ):
-    """
-    Employee checks out to end work day
-    Calculates total hours and marks as completed
-    """
+    """Employee checks out to end work day"""
     service = AttendanceService(db)
+    
+    # Send stop_tracking command to agent
+    employee_id = str(current_user["_id"])
+    if agent_manager.is_agent_online(employee_id):
+        try:
+            await agent_manager.send_command(
+                employee_id,
+                "stop_tracking",
+                {"clock_out_time": now_ist().isoformat()}
+            )
+            logger.info(f"[CHECK-OUT] ✅ Stop tracking command sent")
+            
+            # Wait for agent to send final data
+            import asyncio
+            await asyncio.sleep(3)
+        except Exception as e:
+            logger.error(f"[CHECK-OUT] Error sending command: {e}")
     
     success, attendance_data, error = await service.check_out(
         user_id=str(current_user["_id"]),
@@ -99,18 +145,16 @@ async def check_out(
     )
     
     if not success:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=error
-        )
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=error)
     
+    # ✅ attendance_data already has IST timestamps from service
     return AttendanceResponse(
         id=str(attendance_data["_id"]),
         user_id=attendance_data["user_id"],
         user_name=current_user.get("full_name"),
         user_email=current_user.get("email"),
-        login_time=attendance_data["login_time"],
-        logout_time=attendance_data["logout_time"],
+        login_time=attendance_data["login_time"],  # ✅ Already IST
+        logout_time=attendance_data["logout_time"],  # ✅ Already IST
         total_hours=attendance_data["total_hours"],
         date=attendance_data["date"],
         status=attendance_data["status"],
@@ -118,17 +162,14 @@ async def check_out(
     )
 
 
-# ============= UPDATED STATUS ENDPOINT =============
+# ==================== STATUS ====================
 
 @router.get("/status", response_model=AttendanceStatusResponse)
 async def get_status(
     current_user: dict = Depends(get_current_user),
     db = Depends(get_database)
 ):
-    """
-    Get current attendance status for user
-    Shows if checked in and today's total hours
-    """
+    """Get current attendance status"""
     service = AttendanceService(db)
     
     success, status_data, error = await service.get_status(
@@ -136,10 +177,7 @@ async def get_status(
     )
     
     if not success:
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=error
-        )
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=error)
     
     # Build response
     current_session_response = None
@@ -150,7 +188,7 @@ async def get_status(
             user_id=str(current_user["_id"]),
             user_name=current_user.get("full_name"),
             user_email=current_user.get("email"),
-            login_time=sess["login_time"],
+            login_time=sess["login_time"],  # ✅ Already IST string from service
             logout_time=None,
             total_hours=sess["current_hours"],
             date=status_data["date"],
@@ -166,56 +204,26 @@ async def get_status(
     )
 
 
-@router.get("/today", response_model=List[AttendanceResponse])
-async def get_today_attendance(
-    current_user: dict = Depends(get_current_user),
-    db = Depends(get_database)
-):
-    """
-    Get today's attendance records for current user
-    Shows all check-ins/check-outs for today
-    """
-    today = datetime.utcnow().strftime("%Y-%m-%d")
-    
-    attendances = await db.attendance.find({
-        "user_id": str(current_user["_id"]),
-        "date": today
-    }).sort("login_time", -1).to_list(length=100)
-    
-    result = []
-    for att in attendances:
-        result.append(AttendanceResponse(
-            id=str(att["_id"]),
-            user_id=str(current_user["_id"]),
-            user_name=current_user.get("full_name"),
-            user_email=current_user.get("email"),
-            login_time=att["login_time"],
-            logout_time=att.get("logout_time"),
-            total_hours=att.get("total_hours"),
-            date=att["date"],
-            status=att["status"],
-            notes=att.get("notes")
-        ))
-    
-    return result
+
+# ==================== HISTORY ====================
 
 @router.get("/history", response_model=AttendanceHistory)
 async def get_attendance_history(
-    days: int = 30,
+    days: int = Query(30, ge=1, le=365, description="Number of days"),
     current_user: dict = Depends(get_current_user),
     db = Depends(get_database)
 ):
-    """
-    Get attendance history for current user
-    Default last 30 days
-    """
-    start_date = (datetime.utcnow() - timedelta(days=days)).strftime("%Y-%m-%d")
+    """Get attendance history"""
+    # Calculate start date
+    start_date = (now_ist() - timedelta(days=days))
+    start_date_str = get_ist_date_string(start_date)
     
     attendances = await db.attendance.find({
         "user_id": str(current_user["_id"]),
-        "date": {"$gte": start_date}
+        "date": {"$gte": start_date_str}
     }).sort("date", -1).to_list(length=1000)
     
+    # ✅ Convert timestamps
     records = []
     total_hours = 0
     
@@ -223,17 +231,10 @@ async def get_attendance_history(
         hours = att.get("total_hours", 0) or 0
         total_hours += hours
         
-        records.append(AttendanceResponse(
-            id=str(att["_id"]),
-            user_id=str(current_user["_id"]),
+        records.append(convert_attendance_to_response(
+            att,
             user_name=current_user.get("full_name"),
-            user_email=current_user.get("email"),
-            login_time=att["login_time"],
-            logout_time=att.get("logout_time"),
-            total_hours=hours,
-            date=att["date"],
-            status=att["status"],
-            notes=att.get("notes")
+            user_email=current_user.get("email")
         ))
     
     total_days = len(records)
@@ -248,29 +249,25 @@ async def get_attendance_history(
         average_hours=avg_hours,
         records=records
     )
+    
 
-# ============= TEAM LEAD ENDPOINTS =============
+# ==================== TEAM ENDPOINTS ====================
 
 @router.get("/team/today", response_model=List[AttendanceResponse])
 async def get_team_attendance_today(
     current_user: dict = Depends(get_current_team_lead_or_super_admin),
     db = Depends(get_database)
 ):
-    """
-    Get today's attendance for team members
-    Team Lead sees their team, CEO sees all
-    """
-    today = datetime.utcnow().strftime("%Y-%m-%d")
+    """Get today's attendance for team"""
+    today = get_ist_date_string()
     
     # Get team member IDs
     if current_user["role"] == "super_admin":
-        # CEO sees all
         team_members = await db.users.find({
             "role": {"$in": ["employee", "team_lead"]},
             "is_active": True
         }).to_list(length=1000)
     else:
-        # Team Lead sees their team
         managed_teams = current_user.get("managed_teams", [])
         if not managed_teams:
             return []
@@ -281,6 +278,7 @@ async def get_team_attendance_today(
         }).to_list(length=1000)
     
     member_ids = [str(member["_id"]) for member in team_members]
+    user_map = {str(m["_id"]): m for m in team_members}
     
     # Get attendance records
     attendances = await db.attendance.find({
@@ -288,24 +286,19 @@ async def get_team_attendance_today(
         "date": today
     }).sort("login_time", -1).to_list(length=1000)
     
+    # ✅ Convert timestamps
     result = []
     for att in attendances:
-        user = next((m for m in team_members if str(m["_id"]) == att["user_id"]), None)
-        
-        result.append(AttendanceResponse(
-            id=str(att["_id"]),
-            user_id=att["user_id"],
+        user = user_map.get(att["user_id"])
+        result.append(convert_attendance_to_response(
+            att,
             user_name=user.get("full_name") if user else "Unknown",
-            user_email=user.get("email") if user else "Unknown",
-            login_time=att["login_time"],
-            logout_time=att.get("logout_time"),
-            total_hours=att.get("total_hours"),
-            date=att["date"],
-            status=att["status"],
-            notes=att.get("notes")
+            user_email=user.get("email") if user else "Unknown"
         ))
     
     return result
+
+
 
 @router.get("/team/summary", response_model=AttendanceSummary)
 async def get_team_attendance_summary(
@@ -317,7 +310,7 @@ async def get_team_attendance_summary(
     Get attendance summary for team
     Shows checked in, checked out, active counts
     """
-    target_date = date if date else datetime.utcnow().strftime("%Y-%m-%d")
+    target_date = date if date else now_ist().strftime("%Y-%m-%d")
     
     # Get team members
     if current_user["role"] == "super_admin":
@@ -410,7 +403,7 @@ async def get_all_attendance(
     Get all attendance records (CEO only)
     Filter by date and status
     """
-    target_date = date if date else datetime.utcnow().strftime("%Y-%m-%d")
+    target_date = date if date else now_ist().strftime("%Y-%m-%d")
     
     query = {"date": target_date}
     if status_filter:
@@ -441,30 +434,3 @@ async def get_all_attendance(
         ))
     
     return result
-# ============= AGENT STATUS ENDPOINT =============
-
-@router.get("/agent-status")
-async def get_agent_status(
-    current_user: dict = Depends(get_current_user),
-    db = Depends(get_database)
-):
-    """
-    Check if desktop agent is online for current user
-    Used by frontend before allowing check-in
-    """
-    employee_id = str(current_user["_id"])
-    is_online = agent_manager.is_agent_online(employee_id)
-    
-    agent_info = None
-    if is_online:
-        agent_info = agent_manager.get_agent_info(employee_id)
-    
-    return {
-        "employee_id": employee_id,
-        "employee_email": current_user.get("email"),
-        "agent_online": is_online,
-        "agent_info": agent_info,
-        "message": "Agent is connected and ready" if is_online else "Agent is offline - please start the desktop application"
-    }
-    
-    

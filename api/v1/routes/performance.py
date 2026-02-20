@@ -10,6 +10,7 @@ from bson import ObjectId
 from typing import List
 from datetime import datetime
 import time
+from utils.timezone import now_ist, get_ist_date_string, parse_ist_datetime
 
 router = APIRouter(prefix="/performance", tags=["Performance"])
 
@@ -68,7 +69,7 @@ async def get_my_performance_tier(
             tier_emoji="⚪",
             tier_description="Performance not yet calculated for this period",
             period=period,
-            last_calculated=datetime.utcnow()
+            last_calculated=now_ist()
         )
     
     tier_info = get_tier_display_info(performance["color_tier"])

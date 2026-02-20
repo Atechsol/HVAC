@@ -26,7 +26,7 @@ class Message(BaseModel):
     read_at: Optional[datetime] = None
     
     # Metadata
-    created_at: datetime = datetime.utcnow()
+    created_at: datetime = datetime.now()
     updated_at: Optional[datetime] = None
     deleted_at: Optional[datetime] = None  # Soft delete
     is_deleted: bool = False

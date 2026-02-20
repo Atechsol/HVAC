@@ -11,6 +11,7 @@ async def get_database():
 
 async def connect_to_mongo():
     try:
+        print(f"Using MongoDB URI: {settings.MONGODB_URI}")
         db.client = AsyncIOMotorClient(settings.MONGODB_URI)
         # Test connection
         await db.client.admin.command('ping')

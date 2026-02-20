@@ -1,41 +1,37 @@
+# Backend/services/attendance_service.py
+
 """
 Attendance Service Module
-Reusable business logic for attendance management
-Production-safe with comprehensive error handling
+Production-safe with centralized timezone handling
 """
 
 import logging
-from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple, Dict, Any
 from bson import ObjectId
 
+# ✅ USE CENTRALIZED TIMEZONE UTILITIES
+from utils.timezone import (
+    now_ist,
+    get_ist_date_string,
+    ist_to_mongodb,
+    mongodb_to_ist
+)
+
 logger = logging.getLogger(__name__)
-
-# Indian Standard Time (IST = UTC+5:30)
-IST = timezone(timedelta(hours=5, minutes=30))
-
-def now_ist() -> datetime:
-    """Get current time in IST"""
-    return datetime.now(IST)
-
-def today_ist_str() -> str:
-    """Get today's date string in IST"""
-    return now_ist().strftime("%Y-%m-%d")
 
 
 class AttendanceService:
     """
-    Production-grade attendance service
-    Handles all attendance business logic with error handling
+    Production-grade attendance service with IST timezone support.
+    
+    **Timezone Strategy:**
+    - Storage: UTC naive (MongoDB standard)
+    - Processing: IST aware (business logic)
+    - Returns: IST aware (for API responses)
     """
     
     def __init__(self, db):
-        """
-        Initialize service with database connection
-        
-        Args:
-            db: MongoDB database instance
-        """
+        """Initialize service with database connection"""
         self.db = db
     
     async def check_in(
@@ -49,18 +45,11 @@ class AttendanceService:
         """
         Check in user - Create attendance record
         
-        Args:
-            user_id: User ID
-            user_email: User email
-            user_full_name: User full name
-            user_role: User role
-            source: Source of check-in (desktop_app, web, mobile)
-        
         Returns:
             Tuple of (success: bool, attendance_data: dict, error_message: str)
         """
         try:
-            today = today_ist_str()
+            today = get_ist_date_string()  # ✅ IST date string
             
             # Check if already checked in
             existing = await self.db.attendance.find_one({
@@ -73,21 +62,22 @@ class AttendanceService:
                 return False, None, "Already checked in today"
             
             # Create attendance record
-            login_time = now_ist()
+            login_time_ist = now_ist()  # ✅ IST aware
+            login_time_utc = ist_to_mongodb(login_time_ist)  # ✅ Convert to UTC naive for MongoDB
             
             attendance = {
                 "user_id": user_id,
                 "user_email": user_email,
                 "user_full_name": user_full_name,
-                "login_time": login_time,
+                "login_time": login_time_utc,  # ✅ UTC naive in MongoDB
                 "logout_time": None,
                 "total_hours": None,
-                "date": today,
+                "date": today,  # ✅ IST date string
                 "status": "active",
                 "source": source,
                 "notes": None,
-                "created_at": login_time,
-                "updated_at": login_time
+                "created_at": login_time_utc,
+                "updated_at": login_time_utc
             }
             
             result = await self.db.attendance.insert_one(attendance)
@@ -99,14 +89,19 @@ class AttendanceService:
                 user_role=user_role,
                 details={
                     "attendance_id": str(result.inserted_id),
-                    "login_time": login_time.isoformat(),
+                    "login_time": login_time_ist.isoformat(),  # IST for logging
                     "source": source
                 }
             )
             
             attendance["_id"] = result.inserted_id
             
-            logger.info(f"[ATTENDANCE] Check-in successful: {user_email} (source: {source})")
+            # ✅ Convert back to IST for response
+            attendance["login_time"] = login_time_ist
+            attendance["created_at"] = login_time_ist
+            attendance["updated_at"] = login_time_ist
+            
+            logger.info(f"[ATTENDANCE] Check-in successful: {user_email} at {login_time_ist.strftime('%I:%M %p IST')}")
             
             return True, attendance, None
             
@@ -124,17 +119,11 @@ class AttendanceService:
         """
         Check out user - Complete attendance record
         
-        Args:
-            user_id: User ID
-            user_email: User email
-            user_role: User role
-            notes: Optional checkout notes
-        
         Returns:
             Tuple of (success: bool, attendance_data: dict, error_message: str)
         """
         try:
-            today = today_ist_str()
+            today = get_ist_date_string()
             
             # Find active attendance
             attendance = await self.db.attendance.find_one({
@@ -146,18 +135,21 @@ class AttendanceService:
             if not attendance:
                 return False, None, "No active check-in found for today"
             
-            logout_time = now_ist()
-            login_time = attendance["login_time"]
+            logout_time_ist = now_ist()  # ✅ IST aware
+            logout_time_utc = ist_to_mongodb(logout_time_ist)  # ✅ Convert to UTC naive
+            
+            # ✅ Convert MongoDB UTC to IST for calculation
+            login_time_ist = mongodb_to_ist(attendance["login_time"])
             
             # Calculate hours
-            total_hours = self._calculate_hours(login_time, logout_time)
+            total_hours = self._calculate_hours(login_time_ist, logout_time_ist)
             
             # Update attendance
             update_data = {
-                "logout_time": logout_time,
+                "logout_time": logout_time_utc,  # ✅ UTC naive in MongoDB
                 "total_hours": total_hours,
                 "status": "completed",
-                "updated_at": logout_time
+                "updated_at": logout_time_utc
             }
             
             if notes:
@@ -175,12 +167,20 @@ class AttendanceService:
                 user_role=user_role,
                 details={
                     "attendance_id": str(attendance["_id"]),
-                    "logout_time": logout_time.isoformat(),
+                    "logout_time": logout_time_ist.isoformat(),
                     "total_hours": total_hours
                 }
             )
             
-            attendance.update(update_data)
+            # ✅ Convert timestamps to IST for response
+            attendance["login_time"] = login_time_ist
+            attendance["logout_time"] = logout_time_ist
+            attendance["total_hours"] = total_hours
+            attendance["status"] = "completed"
+            attendance["updated_at"] = logout_time_ist
+            
+            if notes:
+                attendance["notes"] = notes
             
             logger.info(f"[ATTENDANCE] Check-out successful: {user_email} ({total_hours:.2f} hours)")
             
@@ -197,14 +197,11 @@ class AttendanceService:
         """
         Get current attendance status for user
         
-        Args:
-            user_id: User ID
-        
         Returns:
             Tuple of (success: bool, status_data: dict, error_message: str)
         """
         try:
-            today = today_ist_str()
+            today = get_ist_date_string()
             
             # Find active session
             active_session = await self.db.attendance.find_one({
@@ -228,14 +225,17 @@ class AttendanceService:
             # Add current session time if active
             current_session_data = None
             if active_session:
-                current_time = now_ist()
-                login_time = active_session["login_time"]
-                current_hours = self._calculate_hours(login_time, current_time)
+                current_time_ist = now_ist()
+                
+                # ✅ Convert MongoDB UTC to IST
+                login_time_ist = mongodb_to_ist(active_session["login_time"])
+                
+                current_hours = self._calculate_hours(login_time_ist, current_time_ist)
                 today_total += current_hours
                 
                 current_session_data = {
                     "id": str(active_session["_id"]),
-                    "login_time": login_time.isoformat(),
+                    "login_time": login_time_ist.isoformat(),  # ✅ IST string
                     "current_hours": current_hours
                 }
             
@@ -252,17 +252,12 @@ class AttendanceService:
             logger.error(f"[ATTENDANCE] Get status error: {e}", exc_info=True)
             return False, None, f"System error: {str(e)}"
     
-    def _calculate_hours(self, start_time: datetime, end_time: datetime) -> float:
-        """Calculate hours between two datetimes"""
+    def _calculate_hours(self, start_time, end_time) -> float:
+        """
+        Calculate hours between two datetimes.
+        Both should be timezone-aware IST.
+        """
         try:
-            # Ensure both are datetime objects
-            if isinstance(start_time, str):
-                from dateutil import parser
-                start_time = parser.parse(start_time)
-            if isinstance(end_time, str):
-                from dateutil import parser
-                end_time = parser.parse(end_time)
-            
             time_diff = end_time - start_time
             total_seconds = int(time_diff.total_seconds())
             hours = total_seconds / 3600
@@ -285,7 +280,7 @@ class AttendanceService:
                 "performed_by": user_id,
                 "user_role": user_role,
                 "details": details,
-                "timestamp": now_ist()
+                "timestamp": ist_to_mongodb(now_ist())  # ✅ UTC naive for MongoDB
             })
         except Exception as e:
             logger.error(f"[ATTENDANCE] Audit log error: {e}")

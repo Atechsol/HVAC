@@ -10,6 +10,7 @@ from typing import List, Optional
 from datetime import datetime
 import base64
 import uuid
+from utils.timezone import now_ist, get_ist_date_string, parse_ist_datetime
 
 router = APIRouter(prefix="/ceo/projects", tags=["CEO - Projects"])
 
@@ -136,7 +137,7 @@ async def create_project(
                 "notes": None,
                 "order": idx,
                 "target_date": cp.target_date,
-                "created_at": datetime.utcnow(),
+                "created_at": now_ist(),
                 "updated_at": None
             })
     
@@ -154,7 +155,7 @@ async def create_project(
         "start_date": project_data.start_date,
         "due_date": project_data.due_date,
         "completion_date": None,
-        "created_at": datetime.utcnow(),
+        "created_at": now_ist(),
         "updated_at": None,
         "progress_percentage": 0.0,
         "total_tasks": 0,
@@ -171,7 +172,7 @@ async def create_project(
         "content": f"New project assigned: {project_data.project_name}\nPriority: {project_data.priority}\nPlease create checkpoints to begin.",
         "project_id": project_id,
         "is_read": False,
-        "created_at": datetime.utcnow()
+        "created_at": now_ist()
     }
     await db.messages.insert_one(notification)
     
@@ -186,7 +187,7 @@ async def create_project(
             "team_id": project_data.team_id,
             "team_lead_id": project_data.assigned_to_team_lead
         },
-        "timestamp": datetime.utcnow()
+        "timestamp": now_ist()
     })
     
     return ProjectResponse(
@@ -364,7 +365,7 @@ async def get_project_details(
         days_until_due = None
         is_overdue = False
         if cp.get("target_date"):
-            delta = cp["target_date"] - datetime.utcnow()
+            delta = cp["target_date"] - now_ist()
             days_until_due = delta.days
             is_overdue = days_until_due < 0 and cp["status"] != "completed"
         
@@ -490,7 +491,7 @@ async def update_project(
         update_data["status"] = project_data.status
         
         if project_data.status == "completed" and not project.get("completion_date"):
-            update_data["completion_date"] = project_data.completion_date or datetime.utcnow()
+            update_data["completion_date"] = project_data.completion_date or now_ist()
     
     # Update priority
     if project_data.priority is not None:
@@ -513,7 +514,7 @@ async def update_project(
         update_data["completion_date"] = project_data.completion_date
     
     if update_data:
-        update_data["updated_at"] = datetime.utcnow()
+        update_data["updated_at"] = now_ist()
         await db.projects.update_one(
             {"_id": ObjectId(project_id)},
             {"$set": update_data}
@@ -528,7 +529,7 @@ async def update_project(
                 "project_id": project_id,
                 "updated_fields": list(update_data.keys())
             },
-            "timestamp": datetime.utcnow()
+            "timestamp": now_ist()
         })
     
     # Get updated project
@@ -603,7 +604,7 @@ async def delete_project(
         {
             "$set": {
                 "status": "cancelled",
-                "updated_at": datetime.utcnow()
+                "updated_at": now_ist()
             }
         }
     )
@@ -615,7 +616,7 @@ async def delete_project(
         "content": f"Project cancelled: {project['project_name']}\nCancelled by CEO.",
         "project_id": project_id,
         "is_read": False,
-        "created_at": datetime.utcnow()
+        "created_at": now_ist()
     }
     await db.messages.insert_one(notification)
     
@@ -629,7 +630,7 @@ async def delete_project(
             "project_name": project["project_name"],
             "team_id": project["team_id"]
         },
-        "timestamp": datetime.utcnow()
+        "timestamp": now_ist()
     })
     
     return {"message": "Project cancelled successfully"}
@@ -679,7 +680,7 @@ async def add_checkpoint(
         "notes": None,
         "order": checkpoint_data.order if checkpoint_data.order else order,
         "target_date": checkpoint_data.target_date,
-        "created_at": datetime.utcnow(),
+        "created_at": now_ist(),
         "updated_at": None
     }
     
@@ -689,7 +690,7 @@ async def add_checkpoint(
         {
             "$push": {"checkpoints": new_checkpoint},
             "$set": {
-                "updated_at": datetime.utcnow(),
+                "updated_at": now_ist(),
                 "status": "in_progress"  # Update status when first checkpoint is added
             }
         }
@@ -702,7 +703,7 @@ async def add_checkpoint(
         "content": f"New checkpoint added to project '{project['project_name']}': {checkpoint_data.name}",
         "project_id": project_id,
         "is_read": False,
-        "created_at": datetime.utcnow()
+        "created_at": now_ist()
     }
     await db.messages.insert_one(notification)
     
@@ -716,14 +717,14 @@ async def add_checkpoint(
             "checkpoint_id": checkpoint_id,
             "checkpoint_name": checkpoint_data.name
         },
-        "timestamp": datetime.utcnow()
+        "timestamp": now_ist()
     })
     
     # Calculate days until due
     days_until_due = None
     is_overdue = False
     if new_checkpoint.get("target_date"):
-        delta = new_checkpoint["target_date"] - datetime.utcnow()
+        delta = new_checkpoint["target_date"] - now_ist()
         days_until_due = delta.days
         is_overdue = days_until_due < 0
     
@@ -800,8 +801,8 @@ async def update_checkpoint(
         update_fields[f"checkpoints.{checkpoint_index}.notes"] = checkpoint_data.notes
     
     if update_fields:
-        update_fields[f"checkpoints.{checkpoint_index}.updated_at"] = datetime.utcnow()
-        update_fields["updated_at"] = datetime.utcnow()
+        update_fields[f"checkpoints.{checkpoint_index}.updated_at"] = now_ist()
+        update_fields["updated_at"] = now_ist()
         
         await db.projects.update_one(
             {"_id": ObjectId(project_id)},
@@ -818,7 +819,7 @@ async def update_checkpoint(
                 "checkpoint_id": checkpoint_id,
                 "updated_fields": list(update_fields.keys())
             },
-            "timestamp": datetime.utcnow()
+            "timestamp": now_ist()
         })
     
     # Get updated project
@@ -833,7 +834,7 @@ async def update_checkpoint(
     days_until_due = None
     is_overdue = False
     if updated_checkpoint.get("target_date"):
-        delta = updated_checkpoint["target_date"] - datetime.utcnow()
+        delta = updated_checkpoint["target_date"] - now_ist()
         days_until_due = delta.days
         is_overdue = days_until_due < 0 and updated_checkpoint["status"] != "completed"
     
@@ -896,7 +897,7 @@ async def delete_checkpoint(
         {"_id": ObjectId(project_id)},
         {
             "$pull": {"checkpoints": {"checkpoint_id": checkpoint_id}},
-            "$set": {"updated_at": datetime.utcnow()}
+            "$set": {"updated_at": now_ist()}
         }
     )
     
@@ -910,7 +911,7 @@ async def delete_checkpoint(
             "checkpoint_id": checkpoint_id,
             "checkpoint_name": checkpoint["name"]
         },
-        "timestamp": datetime.utcnow()
+        "timestamp": now_ist()
     })
     
     return {"message": "Checkpoint deleted successfully"}
@@ -967,7 +968,7 @@ async def upload_project_document(
         "file_size": file_size,
         "file_type": file_type,
         "uploaded_by": str(current_user["_id"]),
-        "uploaded_at": datetime.utcnow()
+        "uploaded_at": now_ist()
     }
     
     # Add to project
@@ -975,7 +976,7 @@ async def upload_project_document(
         {"_id": ObjectId(project_id)},
         {
             "$push": {"documents": new_document},
-            "$set": {"updated_at": datetime.utcnow()}
+            "$set": {"updated_at": now_ist()}
         }
     )
     
@@ -989,7 +990,7 @@ async def upload_project_document(
             "filename": file.filename,
             "file_size": file_size
         },
-        "timestamp": datetime.utcnow()
+        "timestamp": now_ist()
     })
     
     return ProjectDocumentResponse(
@@ -1044,7 +1045,7 @@ async def delete_project_document(
         {"_id": ObjectId(project_id)},
         {
             "$pull": {"documents": {"doc_id": doc_id}},
-            "$set": {"updated_at": datetime.utcnow()}
+            "$set": {"updated_at": now_ist()}
         }
     )
     
@@ -1058,7 +1059,7 @@ async def delete_project_document(
             "doc_id": doc_id,
             "filename": document["filename"]
         },
-        "timestamp": datetime.utcnow()
+        "timestamp": now_ist()
     })
     
     return {"message": "Document deleted successfully"}
@@ -1115,12 +1116,12 @@ async def get_ceo_dashboard_overview(
     overdue_projects = []
     for project in all_projects:
         if project.get("due_date") and project["status"] not in ["completed", "cancelled"]:
-            if project["due_date"] < datetime.utcnow():
+            if project["due_date"] < now_ist():
                 overdue_projects.append({
                     "project_id": str(project["_id"]),
                     "project_name": project["project_name"],
                     "due_date": project["due_date"],
-                    "days_overdue": (datetime.utcnow() - project["due_date"]).days
+                    "days_overdue": (now_ist() - project["due_date"]).days
                 })
     
     return {
