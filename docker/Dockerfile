@@ -9,8 +9,8 @@ WORKDIR /app
 # Copy project
 COPY . .
 
-# Install Linux kernel headers for evdev build
-RUN apt-get update && apt-get install -y linux-headers-$(uname -r) build-essential && rm -rf /var/lib/apt/lists/*
+# Install generic Linux kernel headers for evdev build
+RUN apt-get update && apt-get install -y linux-headers-amd64 build-essential && rm -rf /var/lib/apt/lists/*
 
 # Install dependencies (no runtime cache)
 RUN uv sync --frozen --no-cache --no-install-project
