@@ -87,8 +87,9 @@ async def get_pending_leave_requests(
         # Calculate days until leave
         days_until_leave = None
         is_past = False
-        if req["start_date"] >= date.today():
-            days_until_leave = (req["start_date"] - date.today()).days
+        today = datetime.combine(date.today(), datetime.min.time())
+        if req["start_date"] >= today:
+            days_until_leave = (req["start_date"] - today).days
         else:
             is_past = True
         
@@ -99,8 +100,8 @@ async def get_pending_leave_requests(
             team_lead_id=req["team_lead_id"],
             team_lead_name=current_user["full_name"],
             leave_type=req["leave_type"],
-            start_date=req["start_date"],
-            end_date=req["end_date"],
+            start_date=req["start_date"].date() if isinstance(req["start_date"], datetime) else req["start_date"],
+            end_date=req["end_date"].date() if isinstance(req["end_date"], datetime) else req["end_date"],
             total_days=req["total_days"],
             reason=req["reason"],
             status=req["status"],
@@ -143,8 +144,9 @@ async def get_all_team_leave_requests(
         
         days_until_leave = None
         is_past = False
-        if req["start_date"] >= date.today():
-            days_until_leave = (req["start_date"] - date.today()).days
+        today = datetime.combine(date.today(), datetime.min.time())
+        if req["start_date"] >= today:
+            days_until_leave = (req["start_date"] - today).days
         else:
             is_past = True
         
@@ -160,8 +162,8 @@ async def get_all_team_leave_requests(
             team_lead_id=req["team_lead_id"],
             team_lead_name=current_user["full_name"],
             leave_type=req["leave_type"],
-            start_date=req["start_date"],
-            end_date=req["end_date"],
+            start_date=req["start_date"].date() if isinstance(req["start_date"], datetime) else req["start_date"],
+            end_date=req["end_date"].date() if isinstance(req["end_date"], datetime) else req["end_date"],
             total_days=req["total_days"],
             reason=req["reason"],
             status=req["status"],
@@ -251,7 +253,8 @@ async def get_leave_request_details(
     
     days_until_leave = None
     is_past = False
-    if request["start_date"] >= date.today():
+    today = datetime.combine(date.today(), datetime.min.time())
+    if request["start_date"] >= today:
         days_until_leave = (request["start_date"] - date.today()).days
     else:
         is_past = True
@@ -263,8 +266,8 @@ async def get_leave_request_details(
         team_lead_id=request["team_lead_id"],
         team_lead_name=current_user["full_name"],
         leave_type=request["leave_type"],
-        start_date=request["start_date"],
-        end_date=request["end_date"],
+        start_date=request["start_date"].date() if isinstance(request["start_date"], datetime) else request["start_date"],
+        end_date=request["end_date"].date() if isinstance(request["end_date"], datetime) else request["end_date"],
         total_days=request["total_days"],
         reason=request["reason"],
         status=request["status"],
@@ -412,8 +415,8 @@ async def recommend_leave_request(
         team_lead_id=updated_request["team_lead_id"],
         team_lead_name=current_user["full_name"],
         leave_type=updated_request["leave_type"],
-        start_date=updated_request["start_date"],
-        end_date=updated_request["end_date"],
+        start_date=updated_request["start_date"].date() if isinstance(updated_request["start_date"], datetime) else updated_request["start_date"],
+        end_date=updated_request["end_date"].date() if isinstance(updated_request["end_date"], datetime) else updated_request["end_date"],
         total_days=updated_request["total_days"],
         reason=updated_request["reason"],
         status=updated_request["status"],
@@ -481,8 +484,8 @@ async def get_team_leave_schedule(
             team_lead_id=req["team_lead_id"],
             team_lead_name=current_user["full_name"],
             leave_type=req["leave_type"],
-            start_date=req["start_date"],
-            end_date=req["end_date"],
+            start_date=req["start_date"].date() if isinstance(req["start_date"], datetime) else req["start_date"],
+            end_date=req["end_date"].date() if isinstance(req["end_date"], datetime) else req["end_date"],
             total_days=req["total_days"],
             reason=req["reason"],
             status=req["status"],
@@ -738,8 +741,9 @@ async def get_my_leave_history(
             # Calculate days until leave
             days_until_leave = None
             is_past = False
-            if req["start_date"] >= date.today():
-                days_until_leave = (req["start_date"] - date.today()).days
+            today = datetime.combine(date.today(), datetime.min.time())
+            if req["start_date"] >= today:
+                days_until_leave = (req["start_date"] - today).days
             else:
                 is_past = True
             
@@ -750,8 +754,8 @@ async def get_my_leave_history(
                 team_lead_id=req.get("team_lead_id"),
                 team_lead_name=team_lead_name,
                 leave_type=req["leave_type"],
-                start_date=req["start_date"],
-                end_date=req["end_date"],
+                start_date=req["start_date"].date() if isinstance(req["start_date"], datetime) else req["start_date"],
+                end_date=req["end_date"].date() if isinstance(req["end_date"], datetime) else req["end_date"],
                 total_days=req["total_days"],
                 reason=req["reason"],
                 status=req["status"],
@@ -876,8 +880,8 @@ async def apply_for_leave_as_team_lead(
             "employee_id": str(current_user["_id"]),
             "team_lead_id": str(ceo["_id"]),  # CEO acts as "team lead" for TLs
             "leave_type": leave_type,
-            "start_date": start_date,
-            "end_date": end_date,
+            "start_date": datetime.combine(start_date, datetime.min.time()),
+            "end_date": datetime.combine(end_date, datetime.max.time()),
             "total_days": total_days,
             "reason": reason,
             "status": "recommended",  # Skip team lead review, go straight to CEO
@@ -928,8 +932,8 @@ async def apply_for_leave_as_team_lead(
             team_lead_id=new_request["team_lead_id"],
             team_lead_name="CEO",
             leave_type=new_request["leave_type"],
-            start_date=new_request["start_date"],
-            end_date=new_request["end_date"],
+            start_date=new_request["start_date"].date(),
+            end_date=new_request["end_date"].date(),
             total_days=new_request["total_days"],
             reason=new_request["reason"],
             status=new_request["status"],

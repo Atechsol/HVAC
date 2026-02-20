@@ -167,7 +167,7 @@ async def update_leave_balance(user_id: str, leave_type: str, days: float, opera
 
 # ============= LEAVE REQUEST MANAGEMENT =============
 
-@router.post("/request", response_model=LeaveRequestResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/apply", response_model=LeaveRequestResponse, status_code=status.HTTP_201_CREATED)
 async def submit_leave_request(
     leave_data: LeaveRequestCreate,
     current_user: dict = Depends(get_current_user),
@@ -245,8 +245,8 @@ async def submit_leave_request(
         "employee_id": str(current_user["_id"]),
         "team_lead_id": team_lead_id,
         "leave_type": leave_data.leave_type,
-        "start_date": leave_data.start_date,
-        "end_date": leave_data.end_date,
+        "start_date": datetime.combine(leave_data.start_date, datetime.min.time()),
+        "end_date": datetime.combine(leave_data.end_date, datetime.max.time()),
         "total_days": total_days,
         "reason": leave_data.reason,
         "status": "pending_team_lead",
@@ -301,8 +301,8 @@ async def submit_leave_request(
         team_lead_id=new_request["team_lead_id"],
         team_lead_name=team_lead["full_name"] if team_lead else "Unknown",
         leave_type=new_request["leave_type"],
-        start_date=new_request["start_date"],
-        end_date=new_request["end_date"],
+        start_date=new_request["start_date"].date(),
+        end_date=new_request["end_date"].date(),
         total_days=new_request["total_days"],
         reason=new_request["reason"],
         status=new_request["status"],
@@ -348,8 +348,9 @@ async def get_my_leave_requests(
         # Calculate days until leave
         days_until_leave = None
         is_past = False
-        if req["start_date"] >= date.today():
-            days_until_leave = (req["start_date"] - date.today()).days
+        today = datetime.combine(date.today(), datetime.min.time())
+        if req["start_date"] >= today:
+            days_until_leave = (req["start_date"] - today).days
         else:
             is_past = True
         
@@ -365,8 +366,8 @@ async def get_my_leave_requests(
             team_lead_id=req["team_lead_id"],
             team_lead_name=team_lead["full_name"] if team_lead else "Unknown",
             leave_type=req["leave_type"],
-            start_date=req["start_date"],
-            end_date=req["end_date"],
+            start_date=req["start_date"].date() if isinstance(req["start_date"], datetime) else req["start_date"],
+            end_date=req["end_date"].date() if isinstance(req["end_date"], datetime) else req["end_date"],
             total_days=req["total_days"],
             reason=req["reason"],
             status=req["status"],
