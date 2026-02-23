@@ -1,21 +1,18 @@
 [project]
-name = "worknest-backend"
+name = "worknext-backend"
 version = "1.0.0"
-description = "WorkNest EOS - Strategic Marketing Co Backend"
+description = "WorkNext Backend API"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
-    "fastapi[standard]>=0.128.0",
-    "motor>=3.7.1",
-    "python-dotenv>=1.2.1",
-    "slowapi>=0.1.9",
-    "uvicorn[standard]>=0.32.0",
+    "fastapi[standard]>=0.115.0",
+    "motor>=3.6.0",
+    "pydantic-settings>=2.6.0",
     "python-jose[cryptography]>=3.3.0",
     "passlib[bcrypt]>=1.7.4",
-    "bcrypt==4.1.2",
-    "python-multipart>=0.0.20",
-    "pydantic[email]>=2.12.4",
-    "pydantic-settings>=2.11.0",
+    "bcrypt==4.0.1",
+    "email-validator>=2.2.0",
+    "slowapi>=0.1.9",
 ]
 
 [build-system]
