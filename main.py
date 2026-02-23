@@ -19,18 +19,46 @@ from api.v1.routes import activity, performance
 from api.v1.routes import messages, notes
 from api.v1.routes import agent_websocket
 
+# ============= ADD THESE IMPORTS =============
+from websocket.message_websocket_manager import manager as message_manager
+from websocket.heartbeat_service import HeartbeatService
+
+# Initialize heartbeat service
+heartbeat_service = None
+# ============================================
+
 # Lifespan context manager for startup/shutdown events
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # ============= MODIFY STARTUP SECTION =============
     # Startup
     await connect_to_mongo()
     print("✅ Connected to MongoDB")
     print(f"✅ Environment: {settings.ENVIRONMENT}")
     print(f"✅ Database: {db.client.get_database().name}")
+    
+    # Start heartbeat service for WebSocket connections
+    global heartbeat_service
+    heartbeat_service = HeartbeatService(
+        connection_manager=message_manager,
+        ping_interval=30,  # Ping every 30 seconds
+        timeout_minutes=5   # Disconnect after 5 minutes inactivity
+    )
+    await heartbeat_service.start()
+    print("✅ WebSocket Heartbeat Service started")
+    # ================================================
+    
     yield
+    
+    # ============= MODIFY SHUTDOWN SECTION =============
     # Shutdown
+    if heartbeat_service:
+        await heartbeat_service.stop()
+        print("✅ WebSocket Heartbeat Service stopped")
+    
     await close_mongo_connection()
     print("✅ Closed MongoDB connection")
+    # ==================================================
 
 app = FastAPI(
     title="WorkNest EOS Backend",
@@ -118,7 +146,7 @@ async def root(request: Request):
         "service": "WorkNest EOS Backend",
         "version": "1.0.0",
         "database": db_status,
-        "timezone": "IST (UTC+5:30)"  # ← Added
+        "timezone": "IST (UTC+5:30)"
     }
 
 @app.get("/health")
@@ -131,6 +159,12 @@ async def health_check(request: Request):
         # Check activity_sessions collection
         activity_count = await db.get_database().activity_sessions.count_documents({})
         
+        # ============= ADD WEBSOCKET STATS =============
+        # Get WebSocket connection stats
+        ws_stats = message_manager.get_connection_stats()
+        heartbeat_stats = heartbeat_service.get_heartbeat_stats() if heartbeat_service else {}
+        # =============================================
+        
         return {
             "status": "healthy",
             "service": "WorkNest EOS",
@@ -140,7 +174,13 @@ async def health_check(request: Request):
             "timezone": "IST (UTC+5:30)",
             "collections": {
                 "activity_sessions": activity_count
+            },
+            # ============= ADD THESE =============
+            "websocket": {
+                "connections": ws_stats,
+                "heartbeat": heartbeat_stats
             }
+            # ====================================
         }
     except Exception as e:
         return JSONResponse(
@@ -167,7 +207,9 @@ async def api_info(request: Request):
             "attendance": "/api/v1/attendance",
             "activity": "/api/v1/activity",
             "performance": "/api/v1/performance",
-            "websocket": "ws://your-domain/api/v1/agent/ws?token=<JWT>"
+            "messages": "/api/v1/messages",  # ← Messages API
+            "websocket": "ws://your-domain/api/v1/messages/ws/<JWT_TOKEN>",  # ← Updated
+            "agent_websocket": "ws://your-domain/api/v1/agent/ws?token=<JWT>"
         },
         "docs": {
             "swagger": "/docs",
