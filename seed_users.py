@@ -69,40 +69,37 @@ async def seed_admin():
             return
         
         # Step 5: Create Admin user document
-        async with await db.client.start_session() as session:
-            async with session.start_transaction():
-                
-                admin_doc = {
-                    "email": admin_user["email"],
-                    "full_name": admin_user["full_name"],
-                    "role": admin_user["role"],
-                    "hashed_password": get_password_hash(admin_user["password"]),
-                    "is_active": True,
-                    "managed_teams": [],
-                    "team_id": None,
-                    "reporting_to": None,
-                    "office_hours": {
-                        "start": "09:00",
-                        "end": "18:00"
-                    },
-                    "required_hours": 8.0,
-                    "base_salary": 0.0,
-                    "created_at": datetime.now(),
-                    "updated_at": datetime.now(),
-                    "created_by": "seed_script"
-                }
-                
-                # Insert Admin user
-                result = await db.users.insert_one(admin_doc, session=session)
-                
-                logger.info("=" * 60)
-                logger.info(f"✅ Admin user created successfully!")
-                logger.info(f"   • Email: {admin_user['email']}")
-                logger.info(f"   • Name: {admin_user['full_name']}")
-                logger.info(f"   • Role: {admin_user['role']}")
-                logger.info(f"   • ID: {result.inserted_id}")
-                logger.info(f"   • Environment: {settings.ENVIRONMENT}")
-                logger.info("=" * 60)
+        admin_doc = {
+            "email": admin_user["email"],
+            "full_name": admin_user["full_name"],
+            "role": admin_user["role"],
+            "hashed_password": get_password_hash(admin_user["password"]),
+            "is_active": True,
+            "managed_teams": [],
+            "team_id": None,
+            "reporting_to": None,
+            "office_hours": {
+                "start": "09:00",
+                "end": "18:00"
+            },
+            "required_hours": 8.0,
+            "base_salary": 0.0,
+            "created_at": datetime.now(),
+            "updated_at": datetime.now(),
+            "created_by": "seed_script"
+        }
+        
+        # Insert Admin user
+        result = await db.users.insert_one(admin_doc)
+        
+        logger.info("=" * 60)
+        logger.info(f"Admin user created successfully!")
+        logger.info(f"   Email: {admin_user['email']}")
+        logger.info(f"   Name: {admin_user['full_name']}")
+        logger.info(f"   Role: {admin_user['role']}")
+        logger.info(f"   ID: {result.inserted_id}")
+        logger.info(f"   Environment: {settings.ENVIRONMENT}")
+        logger.info("=" * 60)
         
     except Exception as e:
         logger.error(f"❌ Admin seeding failed: {str(e)}", exc_info=True)

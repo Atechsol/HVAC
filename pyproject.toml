@@ -1,29 +1,18 @@
-# desktop-agent/pyproject.toml
-
 [project]
-name = "worknext-desktop-agent"
+name = "worknext-backend"
 version = "1.0.0"
-description = "WorkNext Desktop Monitoring Agent"
+description = "WorkNext Backend API"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "pynput>=1.7.7",
-    "psutil>=6.1.0",
-    "websockets>=14.1",
-    "requests>=2.32.3",
-    "python-dotenv>=1.0.0",
-]
-
-[project.optional-dependencies]
-# Platform-specific dependencies
-windows = [
-    "pywin32>=308",
-]
-macos = [
-    "pyobjc-framework-Cocoa>=10.3.1",
-]
-linux = [
-    "python-xlib>=0.33",
+    "fastapi[standard]>=0.115.0",
+    "motor>=3.6.0",
+    "pydantic-settings>=2.6.0",
+    "python-jose[cryptography]>=3.3.0",
+    "passlib[bcrypt]>=1.7.4",
+    "bcrypt==4.0.1",
+    "email-validator>=2.2.0",
+    "slowapi>=0.1.9",
 ]
 
 [build-system]

@@ -17,8 +17,6 @@ services:
     depends_on:
       mongo:
         condition: service_healthy
-      mongo-init:
-        condition: service_completed_successfully
     environment:
       MONGODB_URI: "${MONGODB_URI}"
     restart: unless-stopped
@@ -29,10 +27,10 @@ services:
     container_name: worknext-mongo
     image: mongo:6
     hostname: mongo
-    command: ["--replSet", "rs0", "--bind_ip_all", "--keyFile", "/data/configdb/mongodb.key"]
+    command: ["--bind_ip_all", "--auth"]
     restart: unless-stopped
 
-    # 👇 expose to host for dev tools (Compass etc.)
+    # expose to host for dev tools (Compass etc.)
     ports:
       - "27017:27017"
 
@@ -46,46 +44,13 @@ services:
     volumes:
       - mongo-data:/data/db
       - ./init-mongo.js:/docker-entrypoint-initdb.d/init-mongo.js:ro
-      - ./mongodb.key:/data/configdb/mongodb.key:ro
 
     healthcheck:
       test: ["CMD-SHELL", "mongosh --host localhost --port 27017 --eval \"db.adminCommand('ping').ok\" || exit 1"]
       interval: 10s
       timeout: 5s
-      retries: 10
-      start_period: 30s
-
-    networks:
-      - worknext-dev
-
-
-  mongo-init:
-    container_name: worknext-mongo-init
-    image: mongo:6
-    env_file:
-      - ../.env
-    depends_on:
-      mongo:
-        condition: service_healthy
-    restart: "no"
-
-    entrypoint: >
-      bash -c "
-      echo 'Waiting for Mongo...';
-      sleep 5;
-      mongosh --host mongo --username $${MONGO_ROOT_USER} --password $${MONGO_ROOT_PASSWORD} --authenticationDatabase admin --eval '
-      try {
-        if (rs.status().ok) {
-          print(\"Replica set already initialized\");
-        }
-      } catch (e) {
-        rs.initiate({
-          _id: \"rs0\",
-          members: [{ _id: 0, host: \"mongo:27017\" }]
-        });
-      }
-      ';
-      "
+      retries: 5
+      start_period: 20s
 
     networks:
       - worknext-dev
@@ -99,10 +64,8 @@ services:
     env_file:
       - ../.env
     depends_on:
-      app:
-        condition: service_started
-      mongo-init:
-        condition: service_completed_successfully
+      mongo:
+        condition: service_healthy
     command: ["uv", "run", "seed_users.py"]
     restart: "no"
     networks:
