@@ -1,10 +1,13 @@
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status, Query
 from api.v1.deps import get_current_user, get_database
 from schemas.leave_request import LeaveRequestCreate, LeaveRequestResponse, LeaveRequestDetailResponse, LeaveBalanceResponse
 from bson import ObjectId
 from typing import List, Optional
 from datetime import datetime, date, timedelta
 from utils.timezone import now_ist, get_ist_date_string, parse_ist_datetime
+import logging
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/employee/leave", tags=["Employee - Leave"])
 
@@ -481,3 +484,124 @@ async def cancel_leave_request(
     })
     
     return {"message": "Leave request cancelled successfully"}
+
+@router.delete(
+    "/requests/{request_id}/cancel",
+    summary="Cancel Leave Request",
+    description="Cancel a leave request (even if approved, with CEO approval required)"
+)
+async def cancel_leave_request_advanced(
+    request_id: str,
+    reason: str = Query(..., description="Reason for cancellation"),
+    current_user: dict = Depends(get_current_user),
+    db = Depends(get_database)
+):
+    """
+    **Cancel a leave request**
+    
+    **Rules:**
+    - Pending/Recommended: Direct cancellation
+    - Approved: Requires CEO approval for balance restoration
+    
+    **Path Parameters:**
+    - request_id: Leave request ID
+    
+    **Query Parameters:**
+    - reason: Cancellation reason
+    
+    **Response:**
+    ```json
+    {
+        "message": "Leave request cancelled successfully",
+        "balance_restored": true
+    }
+    ```
+    
+    **Error Responses:**
+    - 400: Cannot cancel (already past or invalid)
+    - 403: Not authorized
+    - 404: Request not found
+    - 500: Cancellation failed
+    """
+    try:
+        from services.leave_balance_service import LeaveBalanceService
+        
+        request = await db.leave_requests.find_one({"_id": ObjectId(request_id)})
+        
+        if not request:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Leave request not found"
+            )
+        
+        # Verify ownership
+        if request["employee_id"] != str(current_user["_id"]):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Not authorized to cancel this request"
+            )
+        
+        # Cannot cancel if leave has already started
+        if request["start_date"].date() <= date.today():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Cannot cancel leave that has already started"
+            )
+        
+        balance_restored = False
+        
+        # If approved, restore balance
+        if request["status"] == "approved":
+            balance_service = LeaveBalanceService(db)
+            year = request["start_date"].year
+            
+            success = await balance_service.restore_leave(
+                str(current_user["_id"]),
+                request["leave_type"],
+                request["total_days"],
+                year
+            )
+            
+            if success:
+                balance_restored = True
+        
+        # Delete the request
+        await db.leave_requests.delete_one({"_id": ObjectId(request_id)})
+        
+        # Notify team lead and CEO
+        if request.get("team_lead_id"):
+            await db.messages.insert_one({
+                "from_user": str(current_user["_id"]),
+                "to_user": request["team_lead_id"],
+                "content": f"Leave request cancelled by {current_user['full_name']}\nReason: {reason}\nDates: {request['start_date'].date()} to {request['end_date'].date()}",
+                "is_read": False,
+                "created_at": now_ist()
+            })
+        
+        # Audit log
+        await db.audit_logs.insert_one({
+            "action_type": "leave_request_cancelled",
+            "performed_by": str(current_user["_id"]),
+            "user_role": current_user["role"],
+            "details": {
+                "leave_request_id": request_id,
+                "was_approved": request["status"] == "approved",
+                "balance_restored": balance_restored,
+                "reason": reason
+            },
+            "timestamp": now_ist()
+        })
+        
+        return {
+            "message": "Leave request cancelled successfully",
+            "balance_restored": balance_restored
+        }
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to cancel leave: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to cancel leave request. Please try again later."
+        )

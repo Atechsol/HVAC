@@ -14,6 +14,7 @@ from core.config import settings
 from api.v1.routes import auth, users, teams, attendance
 from api.v1.routes import team_lead_projects, ceo_projects
 from api.v1.routes import team_lead_tasks, employee_tasks
+from api.v1.routes import leave_policy, leave_calendar
 from api.v1.routes import employee_leave, team_lead_leave, ceo_leave
 from api.v1.routes import activity, performance
 from api.v1.routes import messages, notes
@@ -113,6 +114,9 @@ app.include_router(team_lead_tasks.router, prefix="/api/v1")
 app.include_router(employee_tasks.router, prefix="/api/v1")
 
 # Leave Management (Employee, Team Lead, CEO)
+app.include_router(leave_policy.router, prefix="/api/v1")  
+app.include_router(leave_calendar.router, prefix="/api/v1")
+
 app.include_router(employee_leave.router, prefix="/api/v1") 
 app.include_router(team_lead_leave.router, prefix="/api/v1")
 app.include_router(ceo_leave.router, prefix="/api/v1")
