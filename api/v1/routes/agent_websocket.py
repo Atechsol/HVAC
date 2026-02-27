@@ -22,18 +22,6 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/agent", tags=["Agent WebSocket"])
 
-# Indian Standard Time (IST = UTC+5:30)
-IST = timezone(timedelta(hours=5, minutes=30))
-
-def now_ist() -> datetime:
-    """Get current time in IST"""
-    return datetime.now(IST)
-
-def get_ist_date_string() -> str:
-    """Get today's date in IST as YYYY-MM-DD string"""
-    return now_ist().strftime("%Y-%m-%d")
-
-
 async def safe_send_json(websocket: WebSocket, data: dict) -> bool:
     """
     Safely send JSON data through WebSocket with connection state check.
