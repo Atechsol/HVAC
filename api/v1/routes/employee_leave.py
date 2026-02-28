@@ -1,20 +1,92 @@
-# Backend/api/v1/routes/employee_leave.py
+"""Employee leave management routes."""
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query
-from api.v1.deps import get_current_user, get_database
-from schemas.leave_request import LeaveRequestCreate, LeaveRequestResponse, LeaveRequestDetailResponse, LeaveBalanceResponse
 from bson import ObjectId
 from typing import List, Optional
 from datetime import datetime, date
-from utils.timezone import now_ist
+import logging
+
+# Internal imports
+from api.v1.deps import get_current_user, get_database
+from schemas.leave_request import (
+    LeaveRequestCreate, 
+    LeaveRequestResponse, 
+    LeaveRequestDetailResponse, 
+    LeaveBalanceResponse
+)
 from services.leave_request_service import LeaveRequestService
 from services.leave_balance_service import LeaveBalanceService
 from repositories.user_repository import UserRepository
-import logging
+from utils.timezone import now_ist
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/employee/leave", tags=["Employee - Leave Management"])
+
+
+# ============= HELPER FUNCTIONS =============
+
+async def _validate_employee_access(current_user: dict) -> None:
+    """Validate user has employee-level access."""
+    if current_user["role"] not in ["employee", "team_lead"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Employee access required"
+        )
+
+
+async def _get_user_display_name(user_repo: UserRepository, user_id: str) -> str:
+    """Get user display name with fallback."""
+    try:
+        user = await user_repo.get_user_by_id(user_id)
+        return user.get("full_name", "Unknown") if user else "Unknown"
+    except Exception as e:
+        logger.warning(f"Failed to get user name for {user_id}: {e}")
+        return "Unknown"
+
+
+async def _create_notification(
+    db, 
+    from_user_id: str, 
+    to_user_id: str, 
+    content: str, 
+    leave_request_id: Optional[str] = None
+) -> None:
+    """Create notification message."""
+    try:
+        notification = {
+            "from_user": from_user_id,
+            "to_user": to_user_id,
+            "content": content,
+            "is_read": False,
+            "created_at": now_ist()
+        }
+        if leave_request_id:
+            notification["leave_request_id"] = leave_request_id
+        
+        await db.messages.insert_one(notification)
+    except Exception as e:
+        logger.error(f"Failed to create notification: {e}")
+
+
+async def _create_audit_log(
+    db, 
+    action_type: str, 
+    user_id: str, 
+    user_role: str, 
+    details: dict
+) -> None:
+    """Create audit log entry."""
+    try:
+        await db.audit_logs.insert_one({
+            "action_type": action_type,
+            "performed_by": user_id,
+            "user_role": user_role,
+            "details": details,
+            "timestamp": now_ist()
+        })
+    except Exception as e:
+        logger.error(f"Failed to create audit log: {e}")
 
 
 # ============= LEAVE REQUEST MANAGEMENT =============
@@ -84,18 +156,17 @@ async def submit_leave_request(
     - 500: Failed to submit request
     """
     try:
-        if current_user["role"] not in ["employee", "team_lead"]:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only employees can submit leave requests"
-            )
+        await _validate_employee_access(current_user)
         
         # Initialize services
         leave_service = LeaveRequestService(db)
         user_repo = UserRepository(db)
         
         # Calculate total working days
-        total_days = leave_service.calculate_working_days(leave_data.start_date, leave_data.end_date)
+        total_days = leave_service.calculate_working_days(
+            leave_data.start_date, 
+            leave_data.end_date
+        )
         
         # Validate request
         is_valid, error_msg = await leave_service.validate_leave_request(
@@ -105,7 +176,6 @@ async def submit_leave_request(
             leave_data.end_date,
             total_days
         )
-        
         if not is_valid:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -119,7 +189,6 @@ async def submit_leave_request(
             total_days,
             current_user.get("role", "employee")
         )
-        
         if not has_balance:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -131,7 +200,6 @@ async def submit_leave_request(
             str(current_user["_id"]),
             current_user.get("team_id")
         )
-        
         if not success:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -173,31 +241,33 @@ async def submit_leave_request(
         request_id = str(result.inserted_id)
         
         # Notify Team Lead
-        team_lead = await user_repo.get_user_by_id(team_lead_id)
-        notification = {
-            "from_user": str(current_user["_id"]),
-            "to_user": team_lead_id,
-            "content": f"Leave request submitted by {current_user['full_name']}\nType: {leave_data.leave_type.title()}\nDates: {leave_data.start_date} to {leave_data.end_date}\nDays: {total_days}\nConflicting tasks: {conflicting_tasks}",
-            "leave_request_id": request_id,
-            "is_read": False,
-            "created_at": now_ist()
-        }
-        await db.messages.insert_one(notification)
+        team_lead_name = await _get_user_display_name(user_repo, team_lead_id)
+        await _create_notification(
+            db,
+            str(current_user["_id"]),
+            team_lead_id,
+            f"Leave request submitted by {current_user['full_name']}\n"
+            f"Type: {leave_data.leave_type.title()}\n"
+            f"Dates: {leave_data.start_date} to {leave_data.end_date}\n"
+            f"Days: {total_days}\n"
+            f"Conflicting tasks: {conflicting_tasks}",
+            request_id
+        )
         
         # Create audit log
-        await db.audit_logs.insert_one({
-            "action_type": "leave_request_submitted",
-            "performed_by": str(current_user["_id"]),
-            "user_role": current_user["role"],
-            "details": {
+        await _create_audit_log(
+            db,
+            "leave_request_submitted",
+            str(current_user["_id"]),
+            current_user["role"],
+            {
                 "leave_request_id": request_id,
                 "leave_type": leave_data.leave_type,
                 "total_days": total_days,
                 "start_date": str(leave_data.start_date),
                 "end_date": str(leave_data.end_date)
-            },
-            "timestamp": now_ist()
-        })
+            }
+        )
         
         logger.info(f"[EMPLOYEE_LEAVE] Leave request {request_id} submitted by user {current_user['_id']}")
         
@@ -206,7 +276,7 @@ async def submit_leave_request(
             employee_id=new_request["employee_id"],
             employee_name=current_user["full_name"],
             team_lead_id=new_request["team_lead_id"],
-            team_lead_name=team_lead.get("full_name") if team_lead else "Unknown",
+            team_lead_name=team_lead_name,
             leave_type=new_request["leave_type"],
             start_date=new_request["start_date"].date(),
             end_date=new_request["end_date"].date(),
@@ -230,7 +300,7 @@ async def submit_leave_request(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"[EMPLOYEE_LEAVE] Error submitting leave request: {str(e)}")
+        logger.error(f"[EMPLOYEE_LEAVE] Error submitting leave request: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to submit leave request. Please try again later."
@@ -282,45 +352,46 @@ async def get_my_leave_requests(
     - 500: Failed to fetch requests
     """
     try:
-        if current_user["role"] not in ["employee", "team_lead"]:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Employee access required"
-            )
+        await _validate_employee_access(current_user)
         
         user_repo = UserRepository(db)
         
+        # Build query
         query = {"employee_id": str(current_user["_id"])}
-        
         if status_filter:
             query["status"] = status_filter
         
         requests = await db.leave_requests.find(query).sort("created_at", -1).to_list(length=None)
         
         result = []
+        today = datetime.combine(date.today(), datetime.min.time())
+        
         for req in requests:
-            team_lead = await user_repo.get_user_by_id(req["team_lead_id"])
+            # Get team lead name
+            team_lead_name = await _get_user_display_name(user_repo, req["team_lead_id"])
             
             # Calculate days until leave
             days_until_leave = None
             is_past = False
-            today = datetime.combine(date.today(), datetime.min.time())
-            if req["start_date"] >= today:
-                days_until_leave = (req["start_date"] - today).days
-            else:
-                is_past = True
+            start_date = req["start_date"]
             
+            if isinstance(start_date, datetime):
+                if start_date >= today:
+                    days_until_leave = (start_date - today).days
+                else:
+                    is_past = True
+            
+            # Get decider name if applicable
             decided_by_name = None
             if req.get("decided_by"):
-                decider = await user_repo.get_user_by_id(req["decided_by"])
-                decided_by_name = decider.get("full_name") if decider else "Unknown"
+                decided_by_name = await _get_user_display_name(user_repo, req["decided_by"])
             
             result.append(LeaveRequestResponse(
                 id=str(req["_id"]),
                 employee_id=req["employee_id"],
                 employee_name=current_user["full_name"],
                 team_lead_id=req["team_lead_id"],
-                team_lead_name=team_lead.get("full_name") if team_lead else "Unknown",
+                team_lead_name=team_lead_name,
                 leave_type=req["leave_type"],
                 start_date=req["start_date"].date() if isinstance(req["start_date"], datetime) else req["start_date"],
                 end_date=req["end_date"].date() if isinstance(req["end_date"], datetime) else req["end_date"],
@@ -349,7 +420,7 @@ async def get_my_leave_requests(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"[EMPLOYEE_LEAVE] Error fetching requests: {str(e)}")
+        logger.error(f"[EMPLOYEE_LEAVE] Error fetching requests: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve leave requests. Please try again later."
@@ -398,11 +469,7 @@ async def get_my_leave_balance(
     - 500: Failed to fetch balance
     """
     try:
-        if current_user["role"] not in ["employee", "team_lead"]:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Employee access required"
-            )
+        await _validate_employee_access(current_user)
         
         balance_service = LeaveBalanceService(db)
         year = now_ist().year
@@ -435,7 +502,7 @@ async def get_my_leave_balance(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"[EMPLOYEE_LEAVE] Error fetching balance: {str(e)}")
+        logger.error(f"[EMPLOYEE_LEAVE] Error fetching balance: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve leave balance. Please try again later."
@@ -478,15 +545,12 @@ async def cancel_leave_request(
     - 500: Cancellation failed
     """
     try:
-        if current_user["role"] not in ["employee", "team_lead"]:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Employee access required"
-            )
+        await _validate_employee_access(current_user)
         
+        # Validate and get request
         try:
             request = await db.leave_requests.find_one({"_id": ObjectId(request_id)})
-        except:
+        except Exception:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid request ID"
@@ -516,17 +580,17 @@ async def cancel_leave_request(
         await db.leave_requests.delete_one({"_id": ObjectId(request_id)})
         
         # Create audit log
-        await db.audit_logs.insert_one({
-            "action_type": "leave_request_cancelled",
-            "performed_by": str(current_user["_id"]),
-            "user_role": current_user["role"],
-            "details": {
+        await _create_audit_log(
+            db,
+            "leave_request_cancelled",
+            str(current_user["_id"]),
+            current_user["role"],
+            {
                 "leave_request_id": request_id,
                 "leave_type": request["leave_type"],
                 "start_date": str(request["start_date"])
-            },
-            "timestamp": now_ist()
-        })
+            }
+        )
         
         logger.info(f"[EMPLOYEE_LEAVE] Request {request_id} cancelled by user {current_user['_id']}")
         
@@ -535,7 +599,7 @@ async def cancel_leave_request(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"[EMPLOYEE_LEAVE] Error cancelling request: {str(e)}")
+        logger.error(f"[EMPLOYEE_LEAVE] Error cancelling request: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to cancel leave request. Please try again later."
@@ -583,7 +647,16 @@ async def cancel_leave_request_advanced(
     - 500: Cancellation failed
     """
     try:
-        request = await db.leave_requests.find_one({"_id": ObjectId(request_id)})
+        await _validate_employee_access(current_user)
+        
+        # Get request
+        try:
+            request = await db.leave_requests.find_one({"_id": ObjectId(request_id)})
+        except Exception:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid request ID"
+            )
         
         if not request:
             raise HTTPException(
@@ -597,7 +670,6 @@ async def cancel_leave_request_advanced(
             request, 
             str(current_user["_id"])
         )
-        
         if not can_cancel:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -617,38 +689,40 @@ async def cancel_leave_request_advanced(
                 request["total_days"],
                 year
             )
-            
-            if success:
-                balance_restored = True
+            balance_restored = success
         
         # Delete the request
         await db.leave_requests.delete_one({"_id": ObjectId(request_id)})
         
         # Notify team lead
         if request.get("team_lead_id"):
-            await db.messages.insert_one({
-                "from_user": str(current_user["_id"]),
-                "to_user": request["team_lead_id"],
-                "content": f"Leave request cancelled by {current_user['full_name']}\nReason: {reason}\nDates: {request['start_date'].date()} to {request['end_date'].date()}",
-                "is_read": False,
-                "created_at": now_ist()
-            })
+            await _create_notification(
+                db,
+                str(current_user["_id"]),
+                request["team_lead_id"],
+                f"Leave request cancelled by {current_user['full_name']}\n"
+                f"Reason: {reason}\n"
+                f"Dates: {request['start_date'].date()} to {request['end_date'].date()}"
+            )
         
         # Audit log
-        await db.audit_logs.insert_one({
-            "action_type": "leave_request_cancelled",
-            "performed_by": str(current_user["_id"]),
-            "user_role": current_user["role"],
-            "details": {
+        await _create_audit_log(
+            db,
+            "leave_request_cancelled_advanced",
+            str(current_user["_id"]),
+            current_user["role"],
+            {
                 "leave_request_id": request_id,
                 "was_approved": request["status"] == "approved",
                 "balance_restored": balance_restored,
                 "reason": reason
-            },
-            "timestamp": now_ist()
-        })
+            }
+        )
         
-        logger.info(f"[EMPLOYEE_LEAVE] Advanced cancellation for request {request_id}, balance_restored={balance_restored}")
+        logger.info(
+            f"[EMPLOYEE_LEAVE] Advanced cancellation for request {request_id}, "
+            f"balance_restored={balance_restored}"
+        )
         
         return {
             "message": "Leave request cancelled successfully",
@@ -658,7 +732,7 @@ async def cancel_leave_request_advanced(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"[EMPLOYEE_LEAVE] Error in advanced cancellation: {str(e)}")
+        logger.error(f"[EMPLOYEE_LEAVE] Error in advanced cancellation: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to cancel leave request. Please try again later."

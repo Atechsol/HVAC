@@ -1,21 +1,53 @@
-"""
-Leave Calendar Routes (All Roles)
-Provides calendar views with leaves and holidays
-"""
+"""Leave Calendar Routes - Provides calendar views with leaves and holidays."""
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from typing import List, Optional
 from datetime import date, datetime, timedelta
+import logging
+
 from api.v1.deps import get_current_user, get_database
 from services.leave_calendar_service import LeaveCalendarService
 from bson import ObjectId
-import logging
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/leave-calendar", tags=["Leave Calendar"])
 
-# ==================== CALENDAR VIEWS ====================
+
+# ============= HELPER FUNCTIONS =============
+
+def _validate_date_range(start_date: date, end_date: date, max_days: int = 365) -> None:
+    """Validate date range parameters."""
+    if end_date < start_date:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="End date must be after start date"
+        )
+    
+    if (end_date - start_date).days > max_days:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Date range cannot exceed {max_days} days"
+        )
+
+
+def _validate_team_lead_or_ceo(current_user: dict) -> None:
+    """Validate user is team lead or CEO."""
+    if current_user["role"] not in ["super_admin", "team_lead"]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Only Team Leads and CEO can access this resource"
+        )
+
+
+def _separate_events_by_type(events: List[dict]) -> tuple:
+    """Separate events into leaves and holidays."""
+    leaves = [e for e in events if e["type"] == "leave"]
+    holidays = [e for e in events if e["type"] == "holiday"]
+    return leaves, holidays
+
+
+# ============= CALENDAR VIEWS =============
 
 @router.get(
     "/events",
@@ -81,18 +113,7 @@ async def get_calendar_events(
     """
     try:
         # Validate date range
-        if end_date < start_date:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="End date must be after start date"
-            )
-        
-        # Limit date range to 1 year
-        if (end_date - start_date).days > 365:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Date range cannot exceed 1 year"
-            )
+        _validate_date_range(start_date, end_date, max_days=365)
         
         calendar_service = LeaveCalendarService(db)
         
@@ -104,8 +125,12 @@ async def get_calendar_events(
         )
         
         # Separate leaves and holidays
-        leaves = [e for e in events if e["type"] == "leave"]
-        holidays = [e for e in events if e["type"] == "holiday"]
+        leaves, holidays = _separate_events_by_type(events)
+        
+        logger.info(
+            f"[LEAVE_CALENDAR] Retrieved {len(events)} events for user {current_user['_id']} "
+            f"({len(leaves)} leaves, {len(holidays)} holidays)"
+        )
         
         return {
             "events": events,
@@ -117,7 +142,7 @@ async def get_calendar_events(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to get calendar events: {str(e)}")
+        logger.error(f"[LEAVE_CALENDAR] Error fetching events: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve calendar events. Please try again later."
@@ -169,8 +194,9 @@ async def get_monthly_calendar(
             user_role=current_user["role"]
         )
         
-        leaves = [e for e in events if e["type"] == "leave"]
-        holidays = [e for e in events if e["type"] == "holiday"]
+        leaves, holidays = _separate_events_by_type(events)
+        
+        logger.info(f"[LEAVE_CALENDAR] Retrieved monthly calendar for {year}-{month:02d}")
         
         return {
             "year": year,
@@ -185,7 +211,7 @@ async def get_monthly_calendar(
         }
         
     except Exception as e:
-        logger.error(f"Failed to get monthly calendar: {str(e)}")
+        logger.error(f"[LEAVE_CALENDAR] Error fetching monthly calendar: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve monthly calendar. Please try again later."
@@ -261,6 +287,8 @@ async def get_upcoming_leaves(
         # Sort by start date
         leaves.sort(key=lambda x: x["start_date"])
         
+        logger.info(f"[LEAVE_CALENDAR] Retrieved {len(leaves)} upcoming leaves")
+        
         return {
             "upcoming_leaves": leaves,
             "total": len(leaves),
@@ -271,7 +299,7 @@ async def get_upcoming_leaves(
         }
         
     except Exception as e:
-        logger.error(f"Failed to get upcoming leaves: {str(e)}")
+        logger.error(f"[LEAVE_CALENDAR] Error fetching upcoming leaves: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve upcoming leaves. Please try again later."
@@ -321,12 +349,8 @@ async def check_team_availability(
     - 500: Failed to check availability
     """
     try:
-        # Only Team Leads and CEO can check team availability
-        if current_user["role"] not in ["super_admin", "team_lead"]:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Only Team Leads and CEO can check team availability"
-            )
+        # Validate permissions
+        _validate_team_lead_or_ceo(current_user)
         
         calendar_service = LeaveCalendarService(db)
         
@@ -341,30 +365,20 @@ async def check_team_availability(
         # Filter only leaves
         leaves_on_date = [e for e in events if e["type"] == "leave"]
         
-        # Get total team members count
-        if current_user["role"] == "super_admin":
-            # CEO sees all employees
-            total_members = await db.users.count_documents({
-                "role": {"$in": ["employee", "team_lead"]},
-                "is_active": True
-            })
-        else:
-            # Team Lead sees their team
-            teams_cursor = db.teams.find({
-                "team_lead_id": str(current_user["_id"]),
-                "is_active": True
-            })
-            teams_list = await teams_cursor.to_list(length=None)
-            
-            all_members = set()
-            for team in teams_list:
-                all_members.update(team.get("members", []))
-            
-            total_members = len(all_members) + 1  # +1 for team lead
+        # ✅ USE SERVICE METHOD INSTEAD OF DUPLICATING LOGIC
+        total_members = await calendar_service.get_total_team_members(
+            user_id=str(current_user["_id"]),
+            user_role=current_user["role"]
+        )
         
         on_leave_count = len(leaves_on_date)
         available_count = total_members - on_leave_count
         availability_percentage = (available_count / total_members * 100) if total_members > 0 else 0
+        
+        logger.info(
+            f"[LEAVE_CALENDAR] Team availability for {check_date}: "
+            f"{available_count}/{total_members} available"
+        )
         
         return {
             "date": check_date,
@@ -386,7 +400,7 @@ async def check_team_availability(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to check team availability: {str(e)}")
+        logger.error(f"[LEAVE_CALENDAR] Error checking availability: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to check team availability. Please try again later."
@@ -405,9 +419,9 @@ async def get_calendar_statistics(
     db = Depends(get_database)
 ):
     """
-    **Get calendar statistics**
+    **Get calendar statistics using MongoDB aggregation**
     
-    Provides aggregated statistics for leaves and holidays
+    Optimized to use database-level aggregation instead of Python processing
     
     **Query Parameters:**
     - start_date: Start of date range
@@ -443,57 +457,117 @@ async def get_calendar_statistics(
     - 500: Failed to get statistics
     """
     try:
-        if end_date < start_date:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="End date must be after start date"
-            )
+        # Validate date range
+        _validate_date_range(start_date, end_date)
+        
+        # Convert dates to datetime for MongoDB queries
+        start_datetime = datetime.combine(start_date, datetime.min.time())
+        end_datetime = datetime.combine(end_date, datetime.max.time())
         
         calendar_service = LeaveCalendarService(db)
         
-        events = await calendar_service.get_calendar_events(
-            start_date=start_date,
-            end_date=end_date,
+        # ✅ USE SERVICE METHOD FOR BASE QUERY
+        base_leave_query = await calendar_service.build_leave_query(
+            start_datetime=start_datetime,
+            end_datetime=end_datetime,
             user_id=str(current_user["_id"]),
             user_role=current_user["role"]
         )
         
-        # Separate leaves and holidays
-        leaves = [e for e in events if e["type"] == "leave"]
-        holidays = [e for e in events if e["type"] == "holiday"]
+        # === AGGREGATION PIPELINE FOR LEAVE STATISTICS ===
         
-        # Count leave types
-        leave_types = {}
-        for leave in leaves:
-            leave_type = leave["leave_type"]
-            leave_types[leave_type] = leave_types.get(leave_type, 0) + 1
+        # 1. Count total leaves
+        total_leaves = await db.leave_requests.count_documents(base_leave_query)
         
-        # Count holiday types
-        public_holidays = len([h for h in holidays if not h.get("is_optional", False)])
-        optional_holidays = len([h for h in holidays if h.get("is_optional", False)])
+        # 2. Group by leave type
+        leave_type_pipeline = [
+            {"$match": base_leave_query},
+            {
+                "$group": {
+                    "_id": "$leave_type",
+                    "count": {"$sum": 1}
+                }
+            }
+        ]
         
-        # Find busiest month (most leaves)
-        month_counts = {}
-        for leave in leaves:
-            leave_start = leave["start_date"]
-            if isinstance(leave_start, str):
-                leave_start = datetime.strptime(leave_start, "%Y-%m-%d").date()
-            
-            month_name = leave_start.strftime("%B")
-            month_counts[month_name] = month_counts.get(month_name, 0) + 1
+        leave_type_cursor = db.leave_requests.aggregate(leave_type_pipeline)
+        leave_type_results = await leave_type_cursor.to_list(length=None)
+        leave_types = {item["_id"]: item["count"] for item in leave_type_results}
         
-        busiest_month = max(month_counts, key=month_counts.get) if month_counts else "None"
+        # 3. Find busiest month
+        busiest_month_pipeline = [
+            {"$match": base_leave_query},
+            {
+                "$project": {
+                    "month": {"$month": "$start_date"},
+                    "year": {"$year": "$start_date"}
+                }
+            },
+            {
+                "$group": {
+                    "_id": "$month",
+                    "count": {"$sum": 1}
+                }
+            },
+            {"$sort": {"count": -1}},
+            {"$limit": 1}
+        ]
         
-        # Most common leave type
+        busiest_month_cursor = db.leave_requests.aggregate(busiest_month_pipeline)
+        busiest_month_results = await busiest_month_cursor.to_list(length=None)
+        
+        busiest_month = "None"
+        if busiest_month_results:
+            month_num = busiest_month_results[0]["_id"]
+            busiest_month = datetime(2000, month_num, 1).strftime("%B")
+        
+        # 4. Most common leave type
         most_common_leave_type = max(leave_types, key=leave_types.get) if leave_types else "None"
+        
+        # === HOLIDAY STATISTICS ===
+        
+        holiday_query = {
+            "date": {"$gte": start_datetime, "$lte": end_datetime},
+            "is_active": True
+        }
+        
+        # 1. Total holidays
+        total_holidays = await db.public_holidays.count_documents(holiday_query)
+        
+        # 2. Count by optional flag
+        holiday_type_pipeline = [
+            {"$match": holiday_query},
+            {
+                "$group": {
+                    "_id": "$is_optional",
+                    "count": {"$sum": 1}
+                }
+            }
+        ]
+        
+        holiday_type_cursor = db.public_holidays.aggregate(holiday_type_pipeline)
+        holiday_type_results = await holiday_type_cursor.to_list(length=None)
+        
+        public_holidays = 0
+        optional_holidays = 0
+        
+        for item in holiday_type_results:
+            if item["_id"]:  # is_optional = True
+                optional_holidays = item["count"]
+            else:  # is_optional = False
+                public_holidays = item["count"]
+        
+        logger.info(
+            f"[LEAVE_CALENDAR] Statistics: {total_leaves} leaves, {total_holidays} holidays"
+        )
         
         return {
             "date_range": {
                 "start": start_date,
                 "end": end_date
             },
-            "total_leaves": len(leaves),
-            "total_holidays": len(holidays),
+            "total_leaves": total_leaves,
+            "total_holidays": total_holidays,
             "leave_types": leave_types,
             "holiday_types": {
                 "public": public_holidays,
@@ -506,7 +580,7 @@ async def get_calendar_statistics(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to get calendar statistics: {str(e)}")
+        logger.error(f"[LEAVE_CALENDAR] Error fetching statistics: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve calendar statistics. Please try again later."

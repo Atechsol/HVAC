@@ -437,47 +437,50 @@ class MessageRepository(BaseRepository):
         self,
         user1_id: str,
         user2_id: str
-    ) -> Optional[Dict[str, Any]]:
+    ) -> Optional[dict]:
         """
-        Get the most recent message between two users.
+        Get the latest message in a conversation between two users.
         
         Args:
             user1_id: First user ID
             user2_id: Second user ID
             
         Returns:
-            Last message or None
+            Latest message document or None if no conversation exists
             
         Raises:
             DatabaseError: If query fails
+            
+        Performance:
+            Uses single query with sort and limit instead of two queries.
+            Optimized to reduce database round trips.
         """
         try:
-            message = await self.find_one({
-                "$or": [
-                    {"from_user": user1_id, "to_user": user2_id},
-                    {"from_user": user2_id, "to_user": user1_id}
-                ],
-                "is_deleted": False
-            })
-            
-            # Get the latest one
             messages = await self.find_many(
-                filter_query={
+                query={
                     "$or": [
                         {"from_user": user1_id, "to_user": user2_id},
                         {"from_user": user2_id, "to_user": user1_id}
                     ],
                     "is_deleted": False
                 },
-                sort=[("created_at", -1)],
-                limit=1
+                sort=[("created_at", -1)],  # Sort by newest first
+                limit=1  # Only need the latest one
             )
             
-            return messages[0] if messages else None
+            result = messages[0] if messages else None
+            
+            if result:
+                logger.debug(f"Found latest message in conversation: {user1_id} <-> {user2_id}")
+            else:
+                logger.debug(f"No messages found in conversation: {user1_id} <-> {user2_id}")
+            
+            return result
             
         except Exception as e:
-            logger.error(f"Error getting last message: {str(e)}")
-            raise DatabaseError(f"Failed to get last message: {str(e)}")
+            logger.error(f"Error getting latest conversation message: {str(e)}")
+            raise DatabaseError(f"Failed to get latest message: {str(e)}")
+    
     
     async def get_reply_count(self, message_id: str) -> int:
         """

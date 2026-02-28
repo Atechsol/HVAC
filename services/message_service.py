@@ -49,7 +49,8 @@ class MessageService:
         user_cache: Dict[str, Dict[str, Any]] = None
     ) -> MessageResponse:
         """
-        Enrich message with user names and context details.
+        Enrich single message with user names and context details.
+        OPTIMIZED: Uses efficient queries for context data.
         
         Args:
             message: Raw message document
@@ -70,17 +71,33 @@ class MessageService:
                 from_user = await self.user_repo.get_user_by_id(message["from_user"])
                 to_user = await self.user_repo.get_user_by_id(message["to_user"])
             
-            # Get context details
+            # === OPTIMIZED: Batch fetch context details ===
             task_title = None
             project_name = None
             
+            # Collect IDs to fetch
+            context_ids = []
             if message.get("task_id"):
-                task = await self.db.tasks.find_one({"_id": self.message_repo._validate_object_id(message["task_id"])})
-                task_title = task.get("title") if task else None
-            
+                context_ids.append(("task", message["task_id"]))
             if message.get("project_id"):
-                project = await self.db.projects.find_one({"_id": self.message_repo._validate_object_id(message["project_id"])})
-                project_name = project.get("project_name") if project else None
+                context_ids.append(("project", message["project_id"]))
+            
+            # Fetch all context data in parallel if needed
+            if context_ids:
+                task_ids = [cid for ctype, cid in context_ids if ctype == "task"]
+                project_ids = [cid for ctype, cid in context_ids if ctype == "project"]
+                
+                # Fetch tasks if any
+                if task_ids:
+                    task_id_obj = self.message_repo._validate_object_id(task_ids[0])
+                    task = await self.db.tasks.find_one({"_id": task_id_obj})
+                    task_title = task.get("title") if task else None
+                
+                # Fetch projects if any
+                if project_ids:
+                    project_id_obj = self.message_repo._validate_object_id(project_ids[0])
+                    project = await self.db.projects.find_one({"_id": project_id_obj})
+                    project_name = project.get("project_name") if project else None
             
             # Count replies (only for root messages)
             reply_count = 0
@@ -113,46 +130,113 @@ class MessageService:
             logger.error(f"Error enriching message: {str(e)}")
             raise MessageServiceError(f"Failed to enrich message: {str(e)}")
     
-    async def _enrich_messages_batch(
-        self,
-        messages: List[Dict[str, Any]]
-    ) -> List[MessageResponse]:
+    async def _enrich_messages_batch(self, messages: List[dict]) -> List[dict]:
         """
-        Enrich multiple messages efficiently (batch user lookup).
+        Enrich messages with sender/receiver details and context information
+        OPTIMIZED: Uses batch queries to avoid N+1 problem
+        """
+        if not messages:
+            return []
         
-        Args:
-            messages: List of raw message documents
-            
-        Returns:
-            List of enriched MessageResponse objects
-            
-        Raises:
-            MessageServiceError: If enrichment fails
-        """
         try:
-            if not messages:
-                return []
-            
-            # Collect all unique user IDs
+            # === STEP 1: COLLECT ALL UNIQUE IDs ===
             user_ids = set()
-            for msg in messages:
-                user_ids.add(msg["from_user"])
-                user_ids.add(msg["to_user"])
+            task_ids = set()
+            project_ids = set()
+            leave_request_ids = set()
             
-            # Batch fetch users
-            user_cache = await self.user_repo.get_users_by_ids(list(user_ids))
+            for message in messages:
+                if message.get("from_user"):
+                    user_ids.add(message["from_user"])
+                if message.get("to_user"):
+                    user_ids.add(message["to_user"])
+                if message.get("task_id"):
+                    task_ids.add(message["task_id"])
+                if message.get("project_id"):
+                    project_ids.add(message["project_id"])
+                if message.get("leave_request_id"):
+                    leave_request_ids.add(message["leave_request_id"])
             
-            # Enrich each message
-            enriched = []
-            for msg in messages:
-                enriched_msg = await self._enrich_message_with_details(msg, user_cache)
-                enriched.append(enriched_msg)
+            # === STEP 2: BATCH FETCH ALL RELATED DATA ===
+            users_dict = {}
+            if user_ids:
+                valid_user_ids = [self.message_repo._validate_object_id(uid) for uid in user_ids if uid]
+                users_cursor = self.db.users.find({"_id": {"$in": valid_user_ids}})
+                users_list = await users_cursor.to_list(length=None)
+                users_dict = {str(user["_id"]): user for user in users_list}
             
-            return enriched
+            tasks_dict = {}
+            if task_ids:
+                valid_task_ids = [self.message_repo._validate_object_id(tid) for tid in task_ids if tid]
+                tasks_cursor = self.db.tasks.find({"_id": {"$in": valid_task_ids}})
+                tasks_list = await tasks_cursor.to_list(length=None)
+                tasks_dict = {str(task["_id"]): task for task in tasks_list}
+            
+            projects_dict = {}
+            if project_ids:
+                valid_project_ids = [self.message_repo._validate_object_id(pid) for pid in project_ids if pid]
+                projects_cursor = self.db.projects.find({"_id": {"$in": valid_project_ids}})
+                projects_list = await projects_cursor.to_list(length=None)
+                projects_dict = {str(project["_id"]): project for project in projects_list}
+            
+            leave_requests_dict = {}
+            if leave_request_ids:
+                valid_leave_ids = [self.message_repo._validate_object_id(lid) for lid in leave_request_ids if lid]
+                leave_cursor = self.db.leave_requests.find({"_id": {"$in": valid_leave_ids}})
+                leave_list = await leave_cursor.to_list(length=None)
+                leave_requests_dict = {str(leave["_id"]): leave for leave in leave_list}
+            
+            # === STEP 3: MAP DATA BACK TO MESSAGES ===
+            enriched_messages = []
+            
+            for message in messages:
+                from_user = users_dict.get(message.get("from_user"))
+                to_user = users_dict.get(message.get("to_user"))
+                
+                from_user_name = from_user.get("full_name") if from_user else "Unknown User"
+                to_user_name = to_user.get("full_name") if to_user else "Unknown User"
+                
+                task_title = None
+                project_name = None
+                leave_status = None
+                
+                if message.get("task_id"):
+                    task = tasks_dict.get(message["task_id"])
+                    task_title = task.get("title") if task else None
+                
+                if message.get("project_id"):
+                    project = projects_dict.get(message["project_id"])
+                    project_name = project.get("project_name") if project else None
+                
+                if message.get("leave_request_id"):
+                    leave_request = leave_requests_dict.get(message["leave_request_id"])
+                    leave_status = leave_request.get("status") if leave_request else None
+                
+                enriched_message = {
+                    "id": str(message["_id"]),
+                    "from_user": message.get("from_user"),
+                    "from_user_name": from_user_name,
+                    "to_user": message.get("to_user"),
+                    "to_user_name": to_user_name,
+                    "content": message.get("content"),
+                    "is_read": message.get("is_read", False),
+                    "created_at": message.get("created_at"),
+                    "parent_id": message.get("parent_id"),
+                    "task_id": message.get("task_id"),
+                    "task_title": task_title,
+                    "project_id": message.get("project_id"),
+                    "project_name": project_name,
+                    "leave_request_id": message.get("leave_request_id"),
+                    "leave_status": leave_status,
+                }
+                
+                enriched_messages.append(enriched_message)
+            
+            return enriched_messages
             
         except Exception as e:
-            logger.error(f"Error enriching messages batch: {str(e)}")
-            raise MessageServiceError(f"Failed to enrich messages: {str(e)}")
+            logger.error(f"Failed to enrich messages: {str(e)}")
+            raise
     
     # ==================== MESSAGE CREATION ====================
     

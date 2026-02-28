@@ -1,10 +1,11 @@
-"""
-Leave Policy Management Routes (CEO Only)
-Manages holidays, leave balances, and policy settings
-"""
+"""Leave Policy Management Routes (CEO Only)."""
 
 from fastapi import APIRouter, Depends, HTTPException, status, Query
 from typing import List, Optional
+from bson import ObjectId
+from datetime import datetime, date
+import logging
+
 from api.v1.deps import get_current_super_admin, get_database
 from schemas.public_holiday import (
     PublicHolidayCreate, PublicHolidayUpdate, PublicHolidayBulkImport,
@@ -17,16 +18,96 @@ from schemas.leave_policy import (
 from schemas.leave_request import LeaveBalanceResponse
 from services.holiday_service import HolidayService
 from services.leave_balance_service import LeaveBalanceService
-from bson import ObjectId
-from datetime import datetime, date
+from services.leave_policy_service import LeavePolicyService
 from utils.timezone import now_ist
-import logging
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/ceo/leave-policy", tags=["CEO - Leave Policy"])
 
-# ==================== PUBLIC HOLIDAY MANAGEMENT ====================
+
+# ============= HELPER FUNCTIONS =============
+
+async def _create_audit_log(
+    db, 
+    action_type: str, 
+    user_id: str, 
+    user_role: str, 
+    details: dict
+) -> None:
+    """Create audit log entry."""
+    try:
+        await db.audit_logs.insert_one({
+            "action_type": action_type,
+            "performed_by": user_id,
+            "user_role": user_role,
+            "details": details,
+            "timestamp": now_ist()
+        })
+    except Exception as e:
+        logger.error(f"Failed to create audit log: {e}")
+
+
+def _build_holiday_response(holiday: dict) -> PublicHolidayResponse:
+    """Build PublicHolidayResponse from database document."""
+    return PublicHolidayResponse(
+        id=str(holiday["_id"]),
+        name=holiday["name"],
+        date=holiday["date"] if isinstance(holiday["date"], date) else holiday["date"].date(),
+        country=holiday.get("country"),
+        is_optional=holiday["is_optional"],
+        description=holiday.get("description"),
+        is_active=holiday["is_active"],
+        imported=holiday["imported"],
+        created_by=holiday.get("created_by"),
+        created_at=holiday["created_at"],
+        updated_at=holiday.get("updated_at")
+    )
+
+
+def _build_policy_response(policy: dict) -> LeavePolicyResponse:
+    """Build LeavePolicyResponse from database document."""
+    return LeavePolicyResponse(
+        id=str(policy["_id"]),
+        year=policy["year"],
+        probation_enabled=policy["probation_enabled"],
+        probation_period_days=policy["probation_period_days"],
+        carry_forward_enabled=policy["carry_forward_enabled"],
+        carry_forward_expiry_month=policy["carry_forward_expiry_month"],
+        carry_forward_expiry_day=policy["carry_forward_expiry_day"],
+        advance_notice_days=policy["advance_notice_days"],
+        max_consecutive_days=policy.get("max_consecutive_days"),
+        weekend_days=policy["weekend_days"],
+        exclude_weekends=policy["exclude_weekends"],
+        exclude_public_holidays=policy["exclude_public_holidays"],
+        role_allocations=policy["role_allocations"],
+        is_active=policy["is_active"],
+        updated_by=policy.get("updated_by"),
+        created_at=policy["created_at"],
+        updated_at=policy.get("updated_at")
+    )
+
+
+async def _verify_user_exists(db, user_id: str) -> dict:
+    """Verify user exists and return user document."""
+    try:
+        user = await db.users.find_one({"_id": ObjectId(user_id)})
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid user ID"
+        )
+    
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found"
+        )
+    
+    return user
+
+
+# ============= PUBLIC HOLIDAY MANAGEMENT =============
 
 @router.post(
     "/holidays",
@@ -65,7 +146,7 @@ async def create_holiday(
     try:
         holiday_service = HolidayService(db)
         
-        # Check if holiday already exists on this date
+        # Check if holiday already exists
         existing = await db.public_holidays.find_one({
             "date": holiday_data.date,
             "name": holiday_data.name
@@ -82,37 +163,25 @@ async def create_holiday(
             str(current_user["_id"])
         )
         
-        # Create audit log
-        await db.audit_logs.insert_one({
-            "action_type": "holiday_created",
-            "performed_by": str(current_user["_id"]),
-            "user_role": current_user["role"],
-            "details": {
+        await _create_audit_log(
+            db,
+            "holiday_created",
+            str(current_user["_id"]),
+            current_user["role"],
+            {
                 "holiday_id": str(holiday["_id"]),
                 "name": holiday["name"],
                 "date": str(holiday["date"])
-            },
-            "timestamp": now_ist()
-        })
-        
-        return PublicHolidayResponse(
-            id=str(holiday["_id"]),
-            name=holiday["name"],
-            date=holiday["date"],
-            country=holiday.get("country"),
-            is_optional=holiday["is_optional"],
-            description=holiday.get("description"),
-            is_active=holiday["is_active"],
-            imported=holiday["imported"],
-            created_by=holiday.get("created_by"),
-            created_at=holiday["created_at"],
-            updated_at=holiday.get("updated_at")
+            }
         )
+        
+        logger.info(f"[LEAVE_POLICY] Created holiday: {holiday['name']}")
+        return _build_holiday_response(holiday)
         
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to create holiday: {str(e)}")
+        logger.error(f"[LEAVE_POLICY] Error creating holiday: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to create holiday. Please try again later."
@@ -177,18 +246,21 @@ async def import_holidays(
             admin_id=str(current_user["_id"])
         )
         
-        # Create audit log
-        await db.audit_logs.insert_one({
-            "action_type": "holidays_imported",
-            "performed_by": str(current_user["_id"]),
-            "user_role": current_user["role"],
-            "details": {
+        await _create_audit_log(
+            db,
+            "holidays_imported",
+            str(current_user["_id"]),
+            current_user["role"],
+            {
                 "country": import_data.country,
                 "year": import_data.year,
                 "imported_count": imported_count
-            },
-            "timestamp": now_ist()
-        })
+            }
+        )
+        
+        logger.info(
+            f"[LEAVE_POLICY] Imported {imported_count} holidays for {import_data.country} {import_data.year}"
+        )
         
         return {
             "message": f"Successfully imported {imported_count} holidays",
@@ -198,7 +270,7 @@ async def import_holidays(
         }
         
     except Exception as e:
-        logger.error(f"Failed to import holidays: {str(e)}")
+        logger.error(f"[LEAVE_POLICY] Error importing holidays: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Failed to import holidays: {str(e)}"
@@ -233,29 +305,16 @@ async def get_holidays(
         holiday_service = HolidayService(db)
         holidays = await holiday_service.get_holidays_by_year(year)
         
+        logger.info(f"[LEAVE_POLICY] Retrieved {len(holidays)} holidays for year {year}")
+        
         return PublicHolidayList(
             total=len(holidays),
             year=year,
-            holidays=[
-                PublicHolidayResponse(
-                    id=str(h["_id"]),
-                    name=h["name"],
-                    date=h["date"] if isinstance(h["date"], date) else h["date"].date(),  # Ensure it's a date
-                    country=h.get("country"),
-                    is_optional=h["is_optional"],
-                    description=h.get("description"),
-                    is_active=h["is_active"],
-                    imported=h["imported"],
-                    created_by=h.get("created_by"),
-                    created_at=h["created_at"],
-                    updated_at=h.get("updated_at")
-                )
-                for h in holidays
-            ]
+            holidays=[_build_holiday_response(h) for h in holidays]
         )
         
     except Exception as e:
-        logger.error(f"Failed to get holidays: {str(e)}")
+        logger.error(f"[LEAVE_POLICY] Error fetching holidays: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve holidays. Please try again later."
@@ -302,7 +361,7 @@ async def update_holiday(
         # Verify holiday exists
         try:
             holiday = await db.public_holidays.find_one({"_id": ObjectId(holiday_id)})
-        except:
+        except Exception:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid holiday ID"
@@ -318,46 +377,33 @@ async def update_holiday(
         update_dict = update_data.dict(exclude_unset=True)
         
         success = await holiday_service.update_holiday(holiday_id, update_dict)
-        
         if not success:
             raise HTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
                 detail="Failed to update holiday"
             )
         
-        # Create audit log
-        await db.audit_logs.insert_one({
-            "action_type": "holiday_updated",
-            "performed_by": str(current_user["_id"]),
-            "user_role": current_user["role"],
-            "details": {
+        await _create_audit_log(
+            db,
+            "holiday_updated",
+            str(current_user["_id"]),
+            current_user["role"],
+            {
                 "holiday_id": holiday_id,
                 "updated_fields": list(update_dict.keys())
-            },
-            "timestamp": now_ist()
-        })
+            }
+        )
         
         # Get updated holiday
         updated = await db.public_holidays.find_one({"_id": ObjectId(holiday_id)})
         
-        return PublicHolidayResponse(
-            id=str(updated["_id"]),
-            name=updated["name"],
-            date=updated["date"],
-            country=updated.get("country"),
-            is_optional=updated["is_optional"],
-            description=updated.get("description"),
-            is_active=updated["is_active"],
-            imported=updated["imported"],
-            created_by=updated.get("created_by"),
-            created_at=updated["created_at"],
-            updated_at=updated.get("updated_at")
-        )
+        logger.info(f"[LEAVE_POLICY] Updated holiday {holiday_id}")
+        return _build_holiday_response(updated)
         
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to update holiday: {str(e)}")
+        logger.error(f"[LEAVE_POLICY] Error updating holiday: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to update holiday. Please try again later."
@@ -396,7 +442,6 @@ async def delete_holiday(
     """
     try:
         holiday_service = HolidayService(db)
-        
         success = await holiday_service.delete_holiday(holiday_id)
         
         if not success:
@@ -405,30 +450,28 @@ async def delete_holiday(
                 detail="Holiday not found"
             )
         
-        # Create audit log
-        await db.audit_logs.insert_one({
-            "action_type": "holiday_deleted",
-            "performed_by": str(current_user["_id"]),
-            "user_role": current_user["role"],
-            "details": {
-                "holiday_id": holiday_id
-            },
-            "timestamp": now_ist()
-        })
+        await _create_audit_log(
+            db,
+            "holiday_deleted",
+            str(current_user["_id"]),
+            current_user["role"],
+            {"holiday_id": holiday_id}
+        )
         
+        logger.info(f"[LEAVE_POLICY] Deleted holiday {holiday_id}")
         return {"message": "Holiday deleted successfully"}
         
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to delete holiday: {str(e)}")
+        logger.error(f"[LEAVE_POLICY] Error deleting holiday: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to delete holiday. Please try again later."
         )
 
 
-# ==================== LEAVE BALANCE MANAGEMENT ====================
+# ============= LEAVE BALANCE MANAGEMENT =============
 
 @router.get(
     "/balances/all",
@@ -480,10 +523,11 @@ async def get_all_employee_leave_balances(
         balance_service = LeaveBalanceService(db)
         balances = await balance_service.get_all_balances(year)
         
+        logger.info(f"[LEAVE_POLICY] Retrieved {len(balances)} balances for year {year}")
         return balances
         
     except Exception as e:
-        logger.error(f"Failed to get all balances: {str(e)}")
+        logger.error(f"[LEAVE_POLICY] Error fetching balances: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve leave balances. Please try again later."
@@ -524,20 +568,7 @@ async def get_employee_leave_balance(
         if not year:
             year = now_ist().year
         
-        # Verify user exists
-        try:
-            user = await db.users.find_one({"_id": ObjectId(user_id)})
-        except:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid user ID"
-            )
-        
-        if not user:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="User not found"
-            )
+        user = await _verify_user_exists(db, user_id)
         
         balance_service = LeaveBalanceService(db)
         balance = await balance_service.get_or_create_balance(
@@ -545,6 +576,8 @@ async def get_employee_leave_balance(
             year,
             user.get("role", "employee")
         )
+        
+        logger.info(f"[LEAVE_POLICY] Retrieved balance for user {user_id}")
         
         return LeaveBalanceResponse(
             user_id=balance["user_id"],
@@ -566,7 +599,7 @@ async def get_employee_leave_balance(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to get employee balance: {str(e)}")
+        logger.error(f"[LEAVE_POLICY] Error fetching balance: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve leave balance. Please try again later."
@@ -619,50 +652,37 @@ async def update_employee_leave_balance(
         if not year:
             year = now_ist().year
         
-        # Verify user exists
-        try:
-            user = await db.users.find_one({"_id": ObjectId(user_id)})
-        except:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid user ID"
-            )
-        
-        if not user:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="User not found"
-            )
+        user = await _verify_user_exists(db, user_id)
         
         balance_service = LeaveBalanceService(db)
         update_dict = balance_data.dict(exclude_unset=True)
         
         success = await balance_service.update_balance(user_id, year, update_dict)
-        
         if not success:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Leave balance not found for this user and year"
             )
         
-        # Create audit log
-        await db.audit_logs.insert_one({
-            "action_type": "leave_balance_updated",
-            "performed_by": str(current_user["_id"]),
-            "user_role": current_user["role"],
-            "details": {
+        await _create_audit_log(
+            db,
+            "leave_balance_updated",
+            str(current_user["_id"]),
+            current_user["role"],
+            {
                 "user_id": user_id,
                 "year": year,
                 "updated_fields": list(update_dict.keys())
-            },
-            "timestamp": now_ist()
-        })
+            }
+        )
         
         # Get updated balance
         updated_balance = await db.leave_balances.find_one({
             "user_id": user_id,
             "year": year
         })
+        
+        logger.info(f"[LEAVE_POLICY] Updated balance for user {user_id}")
         
         return LeaveBalanceResponse(
             user_id=updated_balance["user_id"],
@@ -684,14 +704,14 @@ async def update_employee_leave_balance(
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to update employee balance: {str(e)}")
+        logger.error(f"[LEAVE_POLICY] Error updating balance: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to update leave balance. Please try again later."
         )
 
 
-# ==================== LEAVE POLICY SETTINGS ====================
+# ============= LEAVE POLICY SETTINGS =============
 
 @router.post(
     "/policies",
@@ -748,70 +768,30 @@ async def create_or_update_policy(
     - 500: Creation/update failed
     """
     try:
-        # Check if policy exists for this year
-        existing = await db.leave_policies.find_one({"year": policy_data.year})
+        # ✅ USE SERVICE LAYER
+        policy_service = LeavePolicyService(db)
         
-        if existing:
-            # Update existing
-            update_dict = policy_data.dict()
-            update_dict["updated_by"] = str(current_user["_id"])
-            update_dict["updated_at"] = now_ist()
-            
-            await db.leave_policies.update_one(
-                {"_id": existing["_id"]},
-                {"$set": update_dict}
-            )
-            
-            policy = await db.leave_policies.find_one({"_id": existing["_id"]})
-            action = "updated"
-        else:
-            # Create new
-            policy_doc = {
-                **policy_data.dict(),
-                "is_active": True,
-                "updated_by": str(current_user["_id"]),
-                "created_at": now_ist(),
-                "updated_at": None
-            }
-            
-            result = await db.leave_policies.insert_one(policy_doc)
-            policy = await db.leave_policies.find_one({"_id": result.inserted_id})
-            action = "created"
-        
-        # Create audit log
-        await db.audit_logs.insert_one({
-            "action_type": f"leave_policy_{action}",
-            "performed_by": str(current_user["_id"]),
-            "user_role": current_user["role"],
-            "details": {
-                "policy_id": str(policy["_id"]),
-                "year": policy_data.year
-            },
-            "timestamp": now_ist()
-        })
-        
-        return LeavePolicyResponse(
-            id=str(policy["_id"]),
-            year=policy["year"],
-            probation_enabled=policy["probation_enabled"],
-            probation_period_days=policy["probation_period_days"],
-            carry_forward_enabled=policy["carry_forward_enabled"],
-            carry_forward_expiry_month=policy["carry_forward_expiry_month"],
-            carry_forward_expiry_day=policy["carry_forward_expiry_day"],
-            advance_notice_days=policy["advance_notice_days"],
-            max_consecutive_days=policy.get("max_consecutive_days"),
-            weekend_days=policy["weekend_days"],
-            exclude_weekends=policy["exclude_weekends"],
-            exclude_public_holidays=policy["exclude_public_holidays"],
-            role_allocations=policy["role_allocations"],
-            is_active=policy["is_active"],
-            updated_by=policy.get("updated_by"),
-            created_at=policy["created_at"],
-            updated_at=policy.get("updated_at")
+        policy, action = await policy_service.create_or_update_policy(
+            policy_data.dict(),
+            str(current_user["_id"])
         )
         
+        await _create_audit_log(
+            db,
+            f"leave_policy_{action}",
+            str(current_user["_id"]),
+            current_user["role"],
+            {
+                "policy_id": str(policy["_id"]),
+                "year": policy_data.year
+            }
+        )
+        
+        logger.info(f"[LEAVE_POLICY] Policy {action} for year {policy_data.year}")
+        return _build_policy_response(policy)
+        
     except Exception as e:
-        logger.error(f"Failed to create/update policy: {str(e)}")
+        logger.error(f"[LEAVE_POLICY] Error creating/updating policy: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to save leave policy. Please try again later."
@@ -844,7 +824,9 @@ async def get_policy(
     - 500: Failed to fetch policy
     """
     try:
-        policy = await db.leave_policies.find_one({"year": year, "is_active": True})
+        # ✅ USE SERVICE LAYER
+        policy_service = LeavePolicyService(db)
+        policy = await policy_service.get_policy_by_year(year)
         
         if not policy:
             raise HTTPException(
@@ -852,30 +834,13 @@ async def get_policy(
                 detail=f"No policy found for year {year}"
             )
         
-        return LeavePolicyResponse(
-            id=str(policy["_id"]),
-            year=policy["year"],
-            probation_enabled=policy["probation_enabled"],
-            probation_period_days=policy["probation_period_days"],
-            carry_forward_enabled=policy["carry_forward_enabled"],
-            carry_forward_expiry_month=policy["carry_forward_expiry_month"],
-            carry_forward_expiry_day=policy["carry_forward_expiry_day"],
-            advance_notice_days=policy["advance_notice_days"],
-            max_consecutive_days=policy.get("max_consecutive_days"),
-            weekend_days=policy["weekend_days"],
-            exclude_weekends=policy["exclude_weekends"],
-            exclude_public_holidays=policy["exclude_public_holidays"],
-            role_allocations=policy["role_allocations"],
-            is_active=policy["is_active"],
-            updated_by=policy.get("updated_by"),
-            created_at=policy["created_at"],
-            updated_at=policy.get("updated_at")
-        )
+        logger.info(f"[LEAVE_POLICY] Retrieved policy for year {year}")
+        return _build_policy_response(policy)
         
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to get policy: {str(e)}")
+        logger.error(f"[LEAVE_POLICY] Error fetching policy: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve leave policy. Please try again later."
@@ -904,39 +869,24 @@ async def get_current_policy(
     - 500: Failed to fetch policy
     """
     try:
-        current_year = now_ist().year
-        policy = await db.leave_policies.find_one({"year": current_year, "is_active": True})
+        # ✅ USE SERVICE LAYER
+        policy_service = LeavePolicyService(db)
+        policy = await policy_service.get_current_year_policy()
         
         if not policy:
+            current_year = now_ist().year
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"No policy found for current year {current_year}"
             )
         
-        return LeavePolicyResponse(
-            id=str(policy["_id"]),
-            year=policy["year"],
-            probation_enabled=policy["probation_enabled"],
-            probation_period_days=policy["probation_period_days"],
-            carry_forward_enabled=policy["carry_forward_enabled"],
-            carry_forward_expiry_month=policy["carry_forward_expiry_month"],
-            carry_forward_expiry_day=policy["carry_forward_expiry_day"],
-            advance_notice_days=policy["advance_notice_days"],
-            max_consecutive_days=policy.get("max_consecutive_days"),
-            weekend_days=policy["weekend_days"],
-            exclude_weekends=policy["exclude_weekends"],
-            exclude_public_holidays=policy["exclude_public_holidays"],
-            role_allocations=policy["role_allocations"],
-            is_active=policy["is_active"],
-            updated_by=policy.get("updated_by"),
-            created_at=policy["created_at"],
-            updated_at=policy.get("updated_at")
-        )
+        logger.info("[LEAVE_POLICY] Retrieved current year policy")
+        return _build_policy_response(policy)
         
     except HTTPException:
         raise
     except Exception as e:
-        logger.error(f"Failed to get current policy: {str(e)}")
+        logger.error(f"[LEAVE_POLICY] Error fetching current policy: {str(e)}", exc_info=True)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to retrieve current leave policy. Please try again later."
