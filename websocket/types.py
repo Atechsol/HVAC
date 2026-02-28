@@ -48,7 +48,9 @@ class WSMessageType(str, Enum):
 class WSBaseModel(BaseModel):
     """Base model for WebSocket messages with datetime serialization."""
     
-    @field_serializer('timestamp', check_fields=False)
+    timestamp: Optional[datetime] = None
+    
+    @field_serializer('timestamp')
     def serialize_timestamp(self, timestamp: datetime, _info) -> str:
         """Serialize timestamp to ISO format."""
         try:
