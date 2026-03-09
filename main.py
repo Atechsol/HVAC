@@ -95,6 +95,56 @@ async def add_security_headers(request: Request, call_next):
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
     return response
 
+@app.middleware("http")
+async def handle_proxy_and_cors(request: Request, call_next):
+    """
+    Universal middleware to handle:
+    1. Reverse proxy headers (X-Forwarded-*)
+    2. CORS for mixed HTTP/HTTPS environments
+    """
+    # Handle proxy headers from Nginx/Cloudflare/etc
+    forwarded_proto = (
+        request.headers.get("X-Forwarded-Proto") or 
+        request.headers.get("X-Forwarded-Protocol") or
+        request.headers.get("CloudFront-Forwarded-Proto")
+    )
+    forwarded_host = request.headers.get("X-Forwarded-Host") or request.headers.get("Host")
+    
+    # Update request scope with proxy information
+    if forwarded_proto:
+        request.scope["scheme"] = forwarded_proto
+    
+    if forwarded_host:
+        port = 443 if forwarded_proto == "https" else 80
+        request.scope["server"] = (forwarded_host, port)
+    
+    # Process request
+    response = await call_next(request)
+    
+    # Enhanced CORS handling
+    origin = request.headers.get("origin")
+    if origin:
+        # Check if origin is allowed (with smart matching)
+        allowed = False
+        for allowed_origin in settings.cors_origins_list:
+            if origin == allowed_origin:
+                allowed = True
+                break
+            # Also allow if domain matches but protocol differs
+            origin_domain = origin.replace("https://", "").replace("http://", "")
+            allowed_domain = allowed_origin.replace("https://", "").replace("http://", "")
+            if origin_domain == allowed_domain:
+                allowed = True
+                break
+        
+        if allowed:
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Access-Control-Allow-Credentials"] = "true"
+            response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+            response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Requested-With"
+    
+    return response
+
 # ==================== INCLUDE ROUTERS ====================
 
 # Authentication & Users
