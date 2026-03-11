@@ -330,7 +330,7 @@ async def get_team_lead_tasks(
             query["assigned_to"] = assigned_to
 
         tasks = (
-            await db.tasks.find(query).sort("created_at", -1).to_list(length=None)
+            await db.tasks.find(query).sort("created_at", -1).to_list(length=1000)
         )
         logger.info(
             f"[TASKS] Team lead {team_lead_id} fetched {len(tasks)} tasks"
@@ -437,7 +437,7 @@ async def get_tasks_pending_review(
                 {"assigned_by": team_lead_id, "status": "pending_review"}
             )
             .sort("submitted_at", 1)  # Oldest first
-            .to_list(length=None)
+            .to_list(length=1000)
         )
         logger.info(
             f"[TASKS] Team lead {team_lead_id} has {len(tasks)} tasks pending review"
