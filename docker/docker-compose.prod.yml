@@ -53,5 +53,36 @@ services:
     command: ["uv", "run", "seed_users.py"]
     restart: "no"
 
+  # ── Dozzle: browser-based log viewer for developers ───────────────────────
+  dozzle:
+    container_name: dozzle
+    image: amir20/dozzle:latest
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro  # read-only — devs cannot control containers
+      - ./dozzle:/data                                 # contains users.yml (written by CI)
+    environment:
+      DOZZLE_AUTH_PROVIDER: simple      # login using users.yml
+      DOZZLE_ENABLE_ACTIONS: "false"    # devs cannot stop/restart/exec into containers
+      DOZZLE_BASE: /logs                # served at https://yourapp.com/logs/
+      DOZZLE_LEVEL: info
+    ports:
+      - "127.0.0.1:8080:8080"          # localhost only — nginx proxies this
+    restart: unless-stopped
+
+  # ── Logwatcher: makes Nginx + MongoDB host log files visible in Dozzle ────
+  logwatcher:
+    container_name: logwatcher
+    image: busybox:latest
+    command: >
+      sh -c "tail -F
+      /logs/nginx/access.log
+      /logs/nginx/error.log
+      /logs/mongo/mongod.log
+      2>/dev/null || true"
+    volumes:
+      - /var/log/nginx:/logs/nginx:ro       # read-only nginx logs from host
+      - /var/log/mongodb:/logs/mongo:ro     # read-only mongodb logs from host
+    restart: unless-stopped
+
 volumes:
   mongo-data:

@@ -1,178 +1,303 @@
-# Docker Setup for WorkNext Backend
+# Docker Setup — WorkNext Backend
 
-This directory contains all Docker-related files for running the WorkNext backend application in both development and production environments.
+Docker configuration for running the WorkNext backend in development and production.
 
-## Files Overview
+## Architecture
 
-- `Dockerfile` - Multi-stage build for the Python application
-- `docker-compose.yml` - Development environment with hot reload
-- `docker-compose.prod.yml` - Production environment with nginx
-- `nginx.conf` - Nginx configuration for production
-- `init-mongo.js` - MongoDB initialization script
-- `docker-entrypoint.sh` - Application entrypoint script
-- `.dockerignore` - Files to exclude from Docker build context
-- `.env.example` - Environment variables template
+```
+┌─────────────────────────────────────────────────┐
+│  docker-compose (dev / prod)                    │
+│                                                 │
+│  ┌───────────┐  ┌───────────┐  ┌────────────┐  │
+│  │  mongo:6   │  │    app    │  │ seed-users │  │
+│  │ standalone │◄─│  FastAPI  │  │  (run once)│  │
+│  │  + auth    │  │ :8000     │  │            │  │
+│  └───────────┘  └───────────┘  └────────────┘  │
+│       ▲                                         │
+│       └── init-mongo.js (first run only)        │
+└─────────────────────────────────────────────────┘
+```
+
+**MongoDB runs in standalone mode** (no replica set). Authentication is enabled via `--auth`. On first start, `init-mongo.js` creates the application database user and indexes.
+
+## Files
+
+| File | Purpose |
+|---|---|
+| `Dockerfile` | Python 3.12 image with uv package manager |
+| `docker-compose.dev.yml` | Development stack (exposes Mongo on :27017) |
+| `docker-compose.prod.yml` | Production stack |
+| `init-mongo.js` | Creates app DB user + indexes on first run |
+| `nginx.conf` | Reverse proxy config (for host-level nginx) |
+| `docker-entrypoint.sh` | Optional entrypoint script |
+| `manage.sh` | Convenience shell script for common commands |
+
+## Prerequisites
+
+- Docker & Docker Compose v2+
+- A `.env` file in `Backend/` (see [Environment Variables](#environment-variables))
+
+---
 
 ## Quick Start
 
-### Using the Management Script
-
-A convenient management script is provided for common Docker operations:
+### 1. Create your `.env` file
 
 ```bash
-# Make script executable (Linux/Mac)
-chmod +x docker/manage.sh
-
-# Development
-./docker/manage.sh dev-up      # Start development environment
-./docker/manage.sh dev-down    # Stop development environment
-./docker/manage.sh dev-logs    # View logs
-./docker/manage.sh dev-shell   # Open shell in container
-
-# Production
-./docker/manage.sh prod-up     # Start production environment
-./docker/manage.sh prod-down   # Stop production environment
-./docker/manage.sh prod-logs   # View logs
-
-# Utilities
-./docker/manage.sh build       # Build all images
-./docker/manage.sh clean       # Clean up resources
+# From the Backend/ directory
+cp docker/.env.example .env
+# Edit with your values
 ```
 
-### Manual Commands
+### 2. Start the stack
 
-## Development Setup
+**Development** (Mongo exposed on localhost:27017 for Compass):
+```bash
+cd Backend/docker
+docker compose --env-file ../.env -f docker-compose.dev.yml up -d --build
+```
 
-1. **Start the development environment:**
-   ```bash
-   cd docker
-   docker-compose up --build
-   ```
+**Production**:
+```bash
+cd Backend/docker
+docker compose --env-file ../.env -f docker-compose.prod.yml up -d --build
+```
 
-2. **Access the application:**
-   - API: http://localhost:8000
-   - API Docs: http://localhost:8000/docs
-   - MongoDB Admin: http://localhost:8081 (admin/pass123)
+### 3. Verify
 
-3. **Stop the environment:**
-   ```bash
-   docker-compose down
-   ```
+```bash
+# Check all containers are running
+docker ps
 
-## Production Setup
+# Check MongoDB is healthy
+docker logs worknext-mongo
 
-1. **Configure environment variables:**
-   ```bash
-   cp .env.example .env
-   # Edit .env with your production values
-   ```
+# Check the app started
+docker logs worknext-app
 
-2. **Start the production environment:**
-   ```bash
-   cd docker
-   docker-compose -f docker-compose.prod.yml up --build -d
-   ```
+# Check the admin user was seeded
+docker logs worknext-seed
+```
 
-3. **Access the application:**
-   - API: http://localhost (nginx on port 80)
-   - Health check: http://localhost/health
+### 4. Access
+
+- **API**: http://localhost:8000
+- **Docs**: http://localhost:8000/docs
+- **Health**: http://localhost:8000/health
+
+### 5. Stop
+
+```bash
+# Stop (keep data)
+docker compose --env-file ../.env -f docker-compose.prod.yml down
+
+# Stop and delete data (fresh start)
+docker compose --env-file ../.env -f docker-compose.prod.yml down -v
+```
+
+---
 
 ## Environment Variables
 
-### Required
-- `MONGODB_URI` - MongoDB connection string
-- `ENVIRONMENT` - Set to "production" for production mode
+Create `Backend/.env` with the following:
 
-### Optional
-- `SECRET_KEY` - Application secret key
-- `ALLOWED_ORIGINS` - CORS allowed origins (comma-separated)
-- `RATE_LIMIT_REQUESTS` - Rate limit requests per window
-- `RATE_LIMIT_WINDOW` - Rate limit window in seconds
+```env
+# ── MongoDB ──────────────────────────────────────
+MONGO_ROOT_USER=admin
+MONGO_ROOT_PASSWORD=<strong-password>
+MONGO_APP_USER=worknext_app
+MONGO_APP_PASSWORD=<strong-password>
+DATABASE_NAME=worknext
 
-## Docker Images
+# Connection string (must NOT contain replicaSet)
+MONGODB_URI=mongodb://<MONGO_APP_USER>:<MONGO_APP_PASSWORD>@mongo:27017/worknext?authSource=worknext
 
-### Application Image
-- **Base:** python:3.12-slim
-- **Security:** Runs as non-root user
-- **Health checks:** Built-in health monitoring
-- **Dependencies:** Uses uv for fast Python package management
+# ── Application ──────────────────────────────────
+ENVIRONMENT=production
+SECRET_KEY=<random-256-bit-hex>
+JWT_SECRET_KEY=<random-256-bit-hex>
 
-### Database
-- **MongoDB 7.0** with authentication
-- **Persistent storage** with named volumes
-- **Initialization script** for database setup
+# ── CORS (comma-separated origins) ──────────────
+CORS_ORIGINS=https://yourdomain.com,http://localhost:5173
 
-### Production Stack
-- **Nginx** as reverse proxy
-- **SSL/TLS** ready (uncomment in nginx.conf)
-- **Rate limiting** at nginx level
-- **Security headers** configured
+# ── Rate Limiting ────────────────────────────────
+RATE_LIMIT_REQUESTS=100
+RATE_LIMIT_WINDOW=60
 
-## Security Features
+# ── Logging ──────────────────────────────────────
+LOG_LEVEL=INFO
 
-- Non-root container execution
-- Minimal base images
-- Security headers in nginx
-- Rate limiting
-- Environment-based configuration
-- No sensitive data in images
-
-## Monitoring
-
-### Health Checks
-- Application health: `GET /health`
-- Database health: `GET /health/db`
-
-### Logs
-```bash
-# View application logs
-docker-compose logs app
-
-# View nginx logs
-docker-compose -f docker-compose.prod.yml logs nginx
-
-# View database logs
-docker-compose logs mongodb
+# ── Admin Seed ───────────────────────────────────
+ADMIN_EMAIL=admin@yourcompany.com
+ADMIN_PASSWORD=<strong-password>
+ADMIN_NAME=Admin User
 ```
 
-## Scaling
+> **Important**: The `MONGODB_URI` must **not** contain `&replicaSet=rs0`. MongoDB runs in standalone mode.
 
-For production scaling, consider:
-- Using Docker Swarm or Kubernetes
-- External MongoDB cluster
-- Redis for session storage
-- Load balancer for multiple app instances
-- Monitoring with Prometheus/Grafana
+> **Important**: The config reads `CORS_ORIGINS`, not `ALLOWED_ORIGINS`. Using the wrong name will fall back to `http://localhost:5173`.
+
+---
+
+## Services
+
+### `mongo` — MongoDB 6 (standalone + auth)
+
+- Runs with `--bind_ip_all --auth`
+- `init-mongo.js` runs **only on first start** (empty volume) and creates:
+  - An application user with `readWrite` on the app database
+  - Indexes on the `users` collection (`email`, `role`, `is_active`, `team_id`, `created_at`)
+- Data persists in the `mongo-data` Docker volume
+- Dev compose exposes port 27017 to the host for tools like MongoDB Compass
+
+### `app` — FastAPI Application
+
+- Built from `Dockerfile` using Python 3.12 + uv
+- Runs `fastapi run main.py` on port 8000
+- Waits for MongoDB to be healthy before starting
+- Auto-restarts on failure (`unless-stopped`)
+
+### `seed-users` — Admin Seeder (one-shot)
+
+- Runs `seed_users.py` once, then exits
+- Creates the initial super_admin user (idempotent — safe to run multiple times)
+- Waits for MongoDB to be healthy
+
+---
+
+## Management Script
+
+```bash
+chmod +x docker/manage.sh
+
+# Development
+./docker/manage.sh dev-up        # Start dev stack
+./docker/manage.sh dev-down      # Stop dev stack
+./docker/manage.sh dev-logs      # Tail dev logs
+./docker/manage.sh dev-shell     # Shell into app container
+
+# Production
+./docker/manage.sh prod-up       # Start prod stack
+./docker/manage.sh prod-down     # Stop prod stack
+./docker/manage.sh prod-logs     # Tail prod logs
+
+# Utilities
+./docker/manage.sh build         # Rebuild all images
+./docker/manage.sh clean         # Remove containers, volumes, prune
+```
+
+---
+
+## Production Deployment
+
+### Server Setup (Ubuntu/Debian)
+
+```bash
+# 1. Clone and enter the project
+git clone <repo> && cd worknext/Backend
+
+# 2. Create .env with production values
+nano .env
+
+# 3. Build and start
+cd docker
+docker compose --env-file ../.env -f docker-compose.prod.yml up -d --build
+
+# 4. Verify
+docker ps -a
+docker logs worknext-app
+docker logs worknext-seed
+```
+
+### Host Nginx (reverse proxy with SSL)
+
+If you use a host-level Nginx (not the Docker `nginx.conf`), configure it to proxy to the container:
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name yourdomain.com;
+
+    ssl_certificate     /etc/letsencrypt/live/yourdomain.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/yourdomain.com/privkey.pem;
+
+    location / {
+        proxy_pass http://127.0.0.1:8000;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        # WebSocket support
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+    }
+}
+```
+
+### Updating
+
+```bash
+cd ~/worknext
+git pull origin main
+cd Backend/docker
+docker compose --env-file ../.env -f docker-compose.prod.yml up -d --build
+```
+
+---
 
 ## Troubleshooting
 
-### Common Issues
-
-1. **Port conflicts:** Change host ports in docker-compose files
-2. **MongoDB connection:** Check MONGODB_URI environment variable
-3. **Permission issues:** Ensure proper file permissions
-4. **Memory issues:** Adjust Docker resource limits
-
-### Debug Commands
-
+### MongoDB won't start
 ```bash
-# Enter application container
-docker-compose exec app bash
+docker logs worknext-mongo
+```
+- Check `MONGO_ROOT_USER` and `MONGO_ROOT_PASSWORD` are set in `.env`
+- If changing credentials, you must wipe the volume: `docker compose ... down -v`
 
-# Check MongoDB connection
-docker-compose exec mongodb mongo -u admin -p
+### App crashes with "ServerSelectionTimeoutError"
+- Check `MONGODB_URI` in `.env` does **not** contain `replicaSet=rs0`
+- Check credentials in the URI match `MONGO_APP_USER` / `MONGO_APP_PASSWORD`
+- Check MongoDB is healthy: `docker ps` should show `(healthy)`
 
-# View container resource usage
-docker stats
+### Seed fails
+```bash
+docker logs worknext-seed
+```
+- Missing `DATABASE_NAME` in `.env`
+- MongoDB not ready — re-run: `docker restart worknext-seed`
+
+### CORS errors in browser
+- Config reads `CORS_ORIGINS` (not `ALLOWED_ORIGINS`)
+- Add your domain: `CORS_ORIGINS=https://yourdomain.com,http://localhost:5173`
+
+### "Connection refused" from host Nginx
+- Verify the app is actually running: `docker logs worknext-app`
+- Verify port mapping: `docker ps` should show `0.0.0.0:8000->8000/tcp`
+
+### Connect to MongoDB shell
+```bash
+docker exec -it worknext-mongo mongosh -u <MONGO_ROOT_USER> -p <MONGO_ROOT_PASSWORD> --authenticationDatabase admin
 ```
 
-## Deployment Checklist
+> **Note**: Use `mongosh` (not `mongo`) — the `mongo` shell is not included in Mongo 6.
 
-- [ ] Update environment variables
-- [ ] Configure SSL certificates
-- [ ] Set up proper domain
-- [ ] Configure firewall rules
-- [ ] Set up monitoring
-- [ ] Configure backups
-- [ ] Test all endpoints
-- [ ] Verify security headers
+### Fresh start (wipe everything)
+```bash
+cd Backend/docker
+docker compose --env-file ../.env -f docker-compose.prod.yml down -v
+docker compose --env-file ../.env -f docker-compose.prod.yml up -d --build
+```
+
+---
+
+## Security Checklist
+
+- [ ] Strong, unique passwords for `MONGO_ROOT_PASSWORD`, `MONGO_APP_PASSWORD`, `ADMIN_PASSWORD`
+- [ ] Random 256-bit `SECRET_KEY` and `JWT_SECRET_KEY` (`openssl rand -hex 32`)
+- [ ] `CORS_ORIGINS` restricted to your actual domain(s)
+- [ ] `.env` is in `.gitignore` and never committed
+- [ ] SSL/TLS configured on host Nginx
+- [ ] Firewall blocks port 27017 from external access
+- [ ] `ENVIRONMENT=production` set
