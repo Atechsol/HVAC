@@ -14,23 +14,52 @@ from core.config import settings
 from api.v1.routes import auth, users, teams, attendance
 from api.v1.routes import team_lead_projects, ceo_projects
 from api.v1.routes import team_lead_tasks, employee_tasks
+from api.v1.routes import leave_policy, leave_calendar
 from api.v1.routes import employee_leave, team_lead_leave, ceo_leave
 from api.v1.routes import activity, performance
 from api.v1.routes import messages, notes
 from api.v1.routes import agent_websocket
 
+# ============= ADD THESE IMPORTS =============
+from websocket.message_websocket_manager import manager as message_manager
+from websocket.heartbeat_service import HeartbeatService
+
+# Initialize heartbeat service
+heartbeat_service = None
+# ============================================
+
 # Lifespan context manager for startup/shutdown events
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # ============= MODIFY STARTUP SECTION =============
     # Startup
     await connect_to_mongo()
     print("✅ Connected to MongoDB")
     print(f"✅ Environment: {settings.ENVIRONMENT}")
     print(f"✅ Database: {db.client.get_database().name}")
+    
+    # Start heartbeat service for WebSocket connections
+    global heartbeat_service
+    heartbeat_service = HeartbeatService(
+        connection_manager=message_manager,
+        ping_interval=30,  # Ping every 30 seconds
+        timeout_minutes=5   # Disconnect after 5 minutes inactivity
+    )
+    await heartbeat_service.start()
+    print("✅ WebSocket Heartbeat Service started")
+    # ================================================
+    
     yield
+    
+    # ============= MODIFY SHUTDOWN SECTION =============
     # Shutdown
+    if heartbeat_service:
+        await heartbeat_service.stop()
+        print("✅ WebSocket Heartbeat Service stopped")
+    
     await close_mongo_connection()
     print("✅ Closed MongoDB connection")
+    # ==================================================
 
 app = FastAPI(
     title="WorkNest EOS Backend",
@@ -66,6 +95,56 @@ async def add_security_headers(request: Request, call_next):
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
     return response
 
+@app.middleware("http")
+async def handle_proxy_and_cors(request: Request, call_next):
+    """
+    Universal middleware to handle:
+    1. Reverse proxy headers (X-Forwarded-*)
+    2. CORS for mixed HTTP/HTTPS environments
+    """
+    # Handle proxy headers from Nginx/Cloudflare/etc
+    forwarded_proto = (
+        request.headers.get("X-Forwarded-Proto") or 
+        request.headers.get("X-Forwarded-Protocol") or
+        request.headers.get("CloudFront-Forwarded-Proto")
+    )
+    forwarded_host = request.headers.get("X-Forwarded-Host") or request.headers.get("Host")
+    
+    # Update request scope with proxy information
+    if forwarded_proto:
+        request.scope["scheme"] = forwarded_proto
+    
+    if forwarded_host:
+        port = 443 if forwarded_proto == "https" else 80
+        request.scope["server"] = (forwarded_host, port)
+    
+    # Process request
+    response = await call_next(request)
+    
+    # Enhanced CORS handling
+    origin = request.headers.get("origin")
+    if origin:
+        # Check if origin is allowed (with smart matching)
+        allowed = False
+        for allowed_origin in settings.cors_origins_list:
+            if origin == allowed_origin:
+                allowed = True
+                break
+            # Also allow if domain matches but protocol differs
+            origin_domain = origin.replace("https://", "").replace("http://", "")
+            allowed_domain = allowed_origin.replace("https://", "").replace("http://", "")
+            if origin_domain == allowed_domain:
+                allowed = True
+                break
+        
+        if allowed:
+            response.headers["Access-Control-Allow-Origin"] = origin
+            response.headers["Access-Control-Allow-Credentials"] = "true"
+            response.headers["Access-Control-Allow-Methods"] = "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+            response.headers["Access-Control-Allow-Headers"] = "Content-Type, Authorization, X-Requested-With"
+    
+    return response
+
 # ==================== INCLUDE ROUTERS ====================
 
 # Authentication & Users
@@ -85,6 +164,9 @@ app.include_router(team_lead_tasks.router, prefix="/api/v1")
 app.include_router(employee_tasks.router, prefix="/api/v1")
 
 # Leave Management (Employee, Team Lead, CEO)
+app.include_router(leave_policy.router, prefix="/api/v1")  
+app.include_router(leave_calendar.router, prefix="/api/v1")
+
 app.include_router(employee_leave.router, prefix="/api/v1") 
 app.include_router(team_lead_leave.router, prefix="/api/v1")
 app.include_router(ceo_leave.router, prefix="/api/v1")
@@ -118,7 +200,7 @@ async def root(request: Request):
         "service": "WorkNest EOS Backend",
         "version": "1.0.0",
         "database": db_status,
-        "timezone": "IST (UTC+5:30)"  # ← Added
+        "timezone": "IST (UTC+5:30)"
     }
 
 @app.get("/health")
@@ -131,6 +213,12 @@ async def health_check(request: Request):
         # Check activity_sessions collection
         activity_count = await db.get_database().activity_sessions.count_documents({})
         
+        # ============= ADD WEBSOCKET STATS =============
+        # Get WebSocket connection stats
+        ws_stats = message_manager.get_connection_stats()
+        heartbeat_stats = heartbeat_service.get_heartbeat_stats() if heartbeat_service else {}
+        # =============================================
+        
         return {
             "status": "healthy",
             "service": "WorkNest EOS",
@@ -140,7 +228,13 @@ async def health_check(request: Request):
             "timezone": "IST (UTC+5:30)",
             "collections": {
                 "activity_sessions": activity_count
+            },
+            # ============= ADD THESE =============
+            "websocket": {
+                "connections": ws_stats,
+                "heartbeat": heartbeat_stats
             }
+            # ====================================
         }
     except Exception as e:
         return JSONResponse(
@@ -167,7 +261,9 @@ async def api_info(request: Request):
             "attendance": "/api/v1/attendance",
             "activity": "/api/v1/activity",
             "performance": "/api/v1/performance",
-            "websocket": "ws://your-domain/api/v1/agent/ws?token=<JWT>"
+            "messages": "/api/v1/messages",  # ← Messages API
+            "websocket": "ws://your-domain/api/v1/messages/ws/<JWT_TOKEN>",  # ← Updated
+            "agent_websocket": "ws://your-domain/api/v1/agent/ws?token=<JWT>"
         },
         "docs": {
             "swagger": "/docs",

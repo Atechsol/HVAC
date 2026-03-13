@@ -1,88 +1,38 @@
-from fastapi import APIRouter, Depends, HTTPException, status, WebSocket, WebSocketDisconnect
+"""
+Messages API Routes
+RESTful endpoints and WebSocket for real-time messaging.
+
+Features:
+- Send/receive messages
+- Conversation management
+- Message threading
+- Real-time WebSocket delivery
+- Typing indicators
+- Read receipts
+"""
+
+from fastapi import APIRouter, Depends, HTTPException, status, WebSocket, WebSocketDisconnect, Query
+from typing import List, Optional
+import logging
+
 from api.v1.deps import get_current_user, get_database
 from schemas.message import (
-    MessageCreate, MessageResponse, MessageThreadResponse, 
-    ConversationResponse, WebSocketMessage
+    MessageCreate, MessageResponse, MessageThreadResponse,
+    ConversationResponse
 )
-from services.websocket_manager import manager
+from services.message_service import MessageService, MessageServiceError
+from services.conversation_service import ConversationService, ConversationServiceError
+from services.thread_service import ThreadService, ThreadServiceError
+from websocket.message_websocket_manager import manager
+from websocket.message_handler import MessageHandler
+from core.security import decode_access_token
 from bson import ObjectId
-from typing import List, Optional
-from datetime import datetime
-from utils.timezone import now_ist, get_ist_date_string, parse_ist_datetime
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/messages", tags=["Messages"])
 
-# ============= HELPER FUNCTIONS =============
-
-async def get_user_details(user_id: str, db):
-    """Get user details"""
-    try:
-        return await db.users.find_one({"_id": ObjectId(user_id)})
-    except:
-        return None
-
-async def get_task_details(task_id: str, db):
-    """Get task details"""
-    try:
-        task = await db.tasks.find_one({"_id": ObjectId(task_id)})
-        return task
-    except:
-        return None
-
-async def get_project_details(project_id: str, db):
-    """Get project details"""
-    try:
-        return await db.projects.find_one({"_id": ObjectId(project_id)})
-    except:
-        return None
-
-async def build_message_response(message: dict, db) -> MessageResponse:
-    """Build message response with user names and context"""
-    from_user = await get_user_details(message["from_user"], db)
-    to_user = await get_user_details(message["to_user"], db)
-    
-    # Get context details
-    task_title = None
-    if message.get("task_id"):
-        task = await get_task_details(message["task_id"], db)
-        task_title = task["title"] if task else None
-    
-    project_name = None
-    if message.get("project_id"):
-        project = await get_project_details(message["project_id"], db)
-        project_name = project["project_name"] if project else None
-    
-    # Count replies
-    reply_count = 0
-    if not message.get("parent_message_id"):  # Only for root messages
-        reply_count = await db.messages.count_documents({
-            "thread_root_id": str(message["_id"]),
-            "is_deleted": False
-        })
-    
-    return MessageResponse(
-        id=str(message["_id"]),
-        from_user=message["from_user"],
-        from_user_name=from_user["full_name"] if from_user else "Unknown",
-        to_user=message["to_user"],
-        to_user_name=to_user["full_name"] if to_user else "Unknown",
-        content=message["content"],
-        task_id=message.get("task_id"),
-        task_title=task_title,
-        project_id=message.get("project_id"),
-        project_name=project_name,
-        leave_request_id=message.get("leave_request_id"),
-        checkpoint_id=message.get("checkpoint_id"),
-        parent_message_id=message.get("parent_message_id"),
-        thread_root_id=message.get("thread_root_id"),
-        reply_count=reply_count,
-        is_read=message["is_read"],
-        read_at=message.get("read_at"),
-        created_at=message["created_at"],
-        updated_at=message.get("updated_at")
-    )
-
-# ============= WEBSOCKET ENDPOINT =============
+# ==================== WEBSOCKET ENDPOINT ====================
 
 @router.websocket("/ws/{token}")
 async def websocket_endpoint(
@@ -92,78 +42,129 @@ async def websocket_endpoint(
 ):
     """
     WebSocket endpoint for real-time messaging.
-    Client connects with bearer token in URL.
+    
+    ## Connection
+    - Client connects with JWT token in URL
+    - Single connection per user (desktop app only)
+    - Existing connections are disconnected automatically
+    
+    ## Client Message Types
+    - `ping`: Heartbeat keepalive
+    - `typing_start`: User started typing (requires `to_user`)
+    - `typing_stop`: User stopped typing (requires `to_user`)
+    - `read`: Mark message as read (requires `message_id`)
+    - `mark_conversation_read`: Mark all messages from user as read (requires `other_user_id`)
+    
+    ## Server Message Types
+    - `connected`: Connection established
+    - `pong`: Response to ping
+    - `new_message`: New message received
+    - `message_read`: Message was read by recipient
+    - `user_typing`: Other user is typing
+    - `new_notification`: New notification
+    - `missed_messages`: Messages missed while offline
+    - `error`: Error occurred
+    
+    ## Example Client Messages
+    ```json
+    {"type": "ping"}
+    {"type": "typing_start", "data": {"to_user": "user_id"}}
+    {"type": "read", "data": {"message_id": "msg_id"}}
+    ```
     """
     
     # Authenticate user from token
-    from core.security import decode_access_token
-    payload = decode_access_token(token)
-    
-    if not payload:
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
-        return
-    
-    user_id = payload.get("sub")
-    
-    # Verify user exists and is active
-    user = await db.users.find_one({"_id": ObjectId(user_id)})
-    if not user or not user.get("is_active"):
-        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+    try:
+        payload = decode_access_token(token)
+        
+        if not payload:
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Invalid token")
+            return
+        
+        user_id = payload.get("sub")
+        
+        # Verify user exists and is active
+        user = await db.users.find_one({"_id": ObjectId(user_id)})
+        if not user or not user.get("is_active"):
+            await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="User inactive")
+            return
+        
+    except Exception as e:
+        logger.error(f"WebSocket authentication error: {str(e)}")
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION, reason="Authentication failed")
         return
     
     # Connect user
-    await manager.connect(user_id, websocket)
+    connection_success = await manager.connect(user_id, websocket)
     
+    if not connection_success:
+        logger.error(f"Failed to establish WebSocket connection for user {user_id}")
+        return
+    
+    # Initialize message handler
+    message_handler = MessageHandler(db, manager)
+    
+    # Deliver missed messages
+    try:
+        missed_count = await message_handler.deliver_missed_messages(user_id)
+        if missed_count > 0:
+            logger.info(f"Delivered {missed_count} missed messages to user {user_id}")
+    except Exception as e:
+        logger.error(f"Error delivering missed messages: {str(e)}")
+    
+    # Message receiving loop
     try:
         while True:
             # Receive message from client
             data = await websocket.receive_json()
             
-            # Handle different message types
+            # Extract message type and data
             message_type = data.get("type")
+            message_data = data.get("data")
             
-            if message_type == "ping":
-                # Keepalive
-                await manager.send_personal_message(user_id, {
-                    "type": "pong",
-                    "timestamp": now_ist().isoformat()
-                })
-            
-            elif message_type == "typing":
-                # Notify recipient that user is typing
-                recipient_id = data.get("to_user")
-                if recipient_id:
-                    await manager.send_personal_message(recipient_id, {
-                        "type": "typing",
-                        "from_user": user_id,
-                        "from_user_name": user["full_name"]
-                    })
-            
-            elif message_type == "read":
-                # Mark message as read
-                message_id = data.get("message_id")
-                if message_id:
-                    await db.messages.update_one(
-                        {"_id": ObjectId(message_id), "to_user": user_id},
-                        {"$set": {"is_read": True, "read_at": now_ist()}}
-                    )
-                    
-                    # Notify sender that message was read
-                    message = await db.messages.find_one({"_id": ObjectId(message_id)})
-                    if message:
-                        await manager.send_personal_message(message["from_user"], {
-                            "type": "message_read",
-                            "message_id": message_id,
-                            "read_by": user_id,
-                            "read_at": now_ist().isoformat()
-                        })
+            # Route to message handler
+            await message_handler.handle_client_message(
+                user_id=user_id,
+                message_type=message_type,
+                data=message_data
+            )
     
     except WebSocketDisconnect:
-        manager.disconnect(user_id)
+        logger.info(f"WebSocket disconnected for user {user_id}")
+        manager.disconnect(user_id, save_disconnect_time=True)
+    
+    except Exception as e:
+        logger.error(f"WebSocket error for user {user_id}: {str(e)}")
+        manager.disconnect(user_id, save_disconnect_time=True)
 
-# ============= REST API ENDPOINTS =============
 
-@router.post("/send", response_model=MessageResponse, status_code=status.HTTP_201_CREATED)
+# ==================== MESSAGE ENDPOINTS ====================
+
+@router.post(
+    "/send",
+    response_model=MessageResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Send a message",
+    description="""
+    Send a message to another user.
+    
+    ## Features
+    - Context linking (task, project, leave request, checkpoint)
+    - Message threading (replies)
+    - Real-time WebSocket delivery if recipient online
+    - Automatic notification creation
+    
+    ## Context Linking
+    Link message to a context by providing the appropriate ID:
+    - `task_id`: Link to task
+    - `project_id`: Link to project
+    - `leave_request_id`: Link to leave request
+    - `checkpoint_id`: Link to checkpoint
+    
+    ## Threading
+    Create a reply by providing `parent_message_id`.
+    """
+)
 async def send_message(
     message_data: MessageCreate,
     current_user: dict = Depends(get_current_user),
@@ -171,329 +172,534 @@ async def send_message(
 ):
     """
     Send a message to another user.
-    Automatically sent via WebSocket if recipient is online.
+    
+    **Request Body:**
+    ```json
+    {
+        "to_user": "user_id",
+        "content": "Message content",
+        "task_id": "optional_task_id",
+        "parent_message_id": "optional_for_replies"
+    }
+    ```
+    
+    **Response:** MessageResponse with full message details
     """
-    
-    # Verify recipient exists
-    recipient = await get_user_details(message_data.to_user, db)
-    if not recipient:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Recipient not found"
-        )
-    
-    # Create message
-    new_message = {
-        "from_user": str(current_user["_id"]),
-        "to_user": message_data.to_user,
-        "content": message_data.content,
-        "task_id": message_data.task_id,
-        "project_id": message_data.project_id,
-        "leave_request_id": message_data.leave_request_id,
-        "checkpoint_id": message_data.checkpoint_id,
-        "parent_message_id": message_data.parent_message_id,
-        "thread_root_id": None,
-        "is_read": False,
-        "read_at": None,
-        "created_at": now_ist(),
-        "updated_at": None,
-        "is_deleted": False,
-        "deleted_at": None
-    }
-    
-    # Set thread root
-    if message_data.parent_message_id:
-        # This is a reply
-        parent = await db.messages.find_one({"_id": ObjectId(message_data.parent_message_id)})
-        if parent:
-            # Use parent's thread_root_id if it exists, otherwise parent is the root
-            new_message["thread_root_id"] = parent.get("thread_root_id") or str(parent["_id"])
-    
-    result = await db.messages.insert_one(new_message)
-    message_id = str(result.inserted_id)
-    
-    # Build response
-    created_message = await db.messages.find_one({"_id": result.inserted_id})
-    message_response = await build_message_response(created_message, db)
-    
-    # Send via WebSocket if recipient is online
-    if manager.is_user_online(message_data.to_user):
-        await manager.send_personal_message(message_data.to_user, {
-            "type": "new_message",
-            "message": message_response.dict()
-        })
-    
-    # Create audit log
-    await db.audit_logs.insert_one({
-        "action_type": "message_sent",
-        "performed_by": str(current_user["_id"]),
-        "user_role": current_user["role"],
-        "details": {
-            "message_id": message_id,
-            "to_user": message_data.to_user,
-            "has_context": bool(message_data.task_id or message_data.project_id or message_data.leave_request_id)
-        },
-        "timestamp": now_ist()
-    })
-    
-    return message_response
-
-@router.get("/inbox", response_model=List[MessageResponse])
-async def get_inbox(
-    unread_only: bool = False,
-    limit: int = 50,
-    current_user: dict = Depends(get_current_user),
-    db = Depends(get_database)
-):
-    """Get messages received by current user"""
-    
-    query = {
-        "to_user": str(current_user["_id"]),
-        "is_deleted": False,
-        "parent_message_id": None  # Only root messages (not replies)
-    }
-    
-    if unread_only:
-        query["is_read"] = False
-    
-    messages = await db.messages.find(query).sort("created_at", -1).limit(limit).to_list(length=None)
-    
-    result = []
-    for message in messages:
-        result.append(await build_message_response(message, db))
-    
-    return result
-
-@router.get("/sent", response_model=List[MessageResponse])
-async def get_sent_messages(
-    limit: int = 50,
-    current_user: dict = Depends(get_current_user),
-    db = Depends(get_database)
-):
-    """Get messages sent by current user"""
-    
-    messages = await db.messages.find({
-        "from_user": str(current_user["_id"]),
-        "is_deleted": False,
-        "parent_message_id": None  # Only root messages
-    }).sort("created_at", -1).limit(limit).to_list(length=None)
-    
-    result = []
-    for message in messages:
-        result.append(await build_message_response(message, db))
-    
-    return result
-
-@router.get("/conversations", response_model=List[ConversationResponse])
-async def get_conversations(
-    current_user: dict = Depends(get_current_user),
-    db = Depends(get_database)
-):
-    """Get list of conversations (unique users current user has messaged with)"""
-    
-    # Get all users current user has exchanged messages with
-    sent_to = await db.messages.distinct("to_user", {
-        "from_user": str(current_user["_id"]),
-        "is_deleted": False
-    })
-    
-    received_from = await db.messages.distinct("from_user", {
-        "to_user": str(current_user["_id"]),
-        "is_deleted": False
-    })
-    
-    # Combine and deduplicate
-    all_users = list(set(sent_to + received_from))
-    
-    conversations = []
-    for other_user_id in all_users:
-        # Get last message between users
-        last_message = await db.messages.find_one({
-            "$or": [
-                {"from_user": str(current_user["_id"]), "to_user": other_user_id},
-                {"from_user": other_user_id, "to_user": str(current_user["_id"])}
-            ],
-            "is_deleted": False
-        }, sort=[("created_at", -1)])
-        
-        if not last_message:
-            continue
-        
-        # Count unread messages from this user
-        unread_count = await db.messages.count_documents({
-            "from_user": other_user_id,
-            "to_user": str(current_user["_id"]),
-            "is_read": False,
-            "is_deleted": False
-        })
-        
-        # Count total messages
-        total_messages = await db.messages.count_documents({
-            "$or": [
-                {"from_user": str(current_user["_id"]), "to_user": other_user_id},
-                {"from_user": other_user_id, "to_user": str(current_user["_id"])}
-            ],
-            "is_deleted": False
-        })
-        
-        # Get other user details
-        other_user = await get_user_details(other_user_id, db)
-        if not other_user:
-            continue
-        
-        conversations.append(ConversationResponse(
-            other_user_id=other_user_id,
-            other_user_name=other_user["full_name"],
-            last_message=await build_message_response(last_message, db),
-            unread_count=unread_count,
-            total_messages=total_messages
-        ))
-    
-    # Sort by last message time
-    conversations.sort(key=lambda x: x.last_message.created_at, reverse=True)
-    
-    return conversations
-
-@router.get("/thread/{message_id}", response_model=MessageThreadResponse)
-async def get_message_thread(
-    message_id: str,
-    current_user: dict = Depends(get_current_user),
-    db = Depends(get_database)
-):
-    """Get message thread (root message + all replies)"""
-    
     try:
-        root_message = await db.messages.find_one({"_id": ObjectId(message_id)})
-    except:
+        message_service = MessageService(db)
+        
+        # Send message
+        sent_message = await message_service.send_message(
+            sender_id=str(current_user["_id"]),
+            message_data=message_data
+        )
+        
+        # Broadcast via WebSocket if recipient online
+        message_handler = MessageHandler(db, manager)
+        await message_handler.broadcast_new_message(
+            message_data=sent_message.dict(),
+            recipient_id=message_data.to_user,
+            sender_id=str(current_user["_id"])
+        )
+        
+        logger.info(f"Message sent: {sent_message.id} from {current_user['_id']} to {message_data.to_user}")
+        
+        return sent_message
+    
+    except MessageServiceError as e:
+        logger.error(f"Error sending message: {str(e)}")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid message ID"
+            detail=str(e)
         )
-    
-    if not root_message:
+    except Exception as e:
+        logger.error(f"Unexpected error sending message: {str(e)}")
         raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Message not found"
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to send message"
         )
-    
-    # Verify user has access (either sender or recipient)
-    if root_message["from_user"] != str(current_user["_id"]) and root_message["to_user"] != str(current_user["_id"]):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not authorized to view this message"
-        )
-    
-    # Get all replies
-    replies = await db.messages.find({
-        "$or": [
-            {"thread_root_id": message_id},
-            {"parent_message_id": message_id}
-        ],
-        "is_deleted": False
-    }).sort("created_at", 1).to_list(length=None)
-    
-    reply_responses = []
-    for reply in replies:
-        reply_responses.append(await build_message_response(reply, db))
-    
-    return MessageThreadResponse(
-        root_message=await build_message_response(root_message, db),
-        replies=reply_responses,
-        total_replies=len(replies)
-    )
 
-@router.patch("/{message_id}/read")
+
+@router.get(
+    "/inbox",
+    response_model=List[MessageResponse],
+    summary="Get inbox messages",
+    description="""
+    Get messages received by current user.
+    
+    ## Query Parameters
+    - `unread_only`: Only return unread messages
+    - `limit`: Maximum messages to return (default: 50, max: 100)
+    - `skip`: Pagination offset (default: 0)
+    
+    ## Returns
+    List of messages sorted by newest first (root messages only, not replies).
+    """
+)
+async def get_inbox(
+    unread_only: bool = Query(False, description="Only return unread messages"),
+    limit: int = Query(50, ge=1, le=100, description="Maximum messages to return"),
+    skip: int = Query(0, ge=0, description="Pagination offset"),
+    current_user: dict = Depends(get_current_user),
+    db = Depends(get_database)
+):
+    """
+    Get inbox messages for current user.
+    
+    **Response:** Array of MessageResponse objects
+    """
+    try:
+        message_service = MessageService(db)
+        
+        messages = await message_service.get_inbox(
+            user_id=str(current_user["_id"]),
+            unread_only=unread_only,
+            limit=limit,
+            skip=skip
+        )
+        
+        return messages
+    
+    except MessageServiceError as e:
+        logger.error(f"Error retrieving inbox: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to retrieve inbox"
+        )
+
+
+@router.get(
+    "/sent",
+    response_model=List[MessageResponse],
+    summary="Get sent messages",
+    description="""
+    Get messages sent by current user.
+    
+    ## Query Parameters
+    - `limit`: Maximum messages to return (default: 50, max: 100)
+    - `skip`: Pagination offset (default: 0)
+    
+    ## Returns
+    List of messages sorted by newest first (root messages only, not replies).
+    """
+)
+async def get_sent_messages(
+    limit: int = Query(50, ge=1, le=100, description="Maximum messages to return"),
+    skip: int = Query(0, ge=0, description="Pagination offset"),
+    current_user: dict = Depends(get_current_user),
+    db = Depends(get_database)
+):
+    """
+    Get sent messages for current user.
+    
+    **Response:** Array of MessageResponse objects
+    """
+    try:
+        message_service = MessageService(db)
+        
+        messages = await message_service.get_sent_messages(
+            user_id=str(current_user["_id"]),
+            limit=limit,
+            skip=skip
+        )
+        
+        return messages
+    
+    except MessageServiceError as e:
+        logger.error(f"Error retrieving sent messages: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to retrieve sent messages"
+        )
+
+
+@router.get(
+    "/unread/count",
+    summary="Get unread message count",
+    description="Get total count of unread messages for current user."
+)
+async def get_unread_count(
+    current_user: dict = Depends(get_current_user),
+    db = Depends(get_database)
+):
+    """
+    Get unread message count.
+    
+    **Response:**
+    ```json
+    {
+        "unread_count": 5
+    }
+    ```
+    """
+    try:
+        message_service = MessageService(db)
+        
+        count = await message_service.get_unread_count(str(current_user["_id"]))
+        
+        return {"unread_count": count}
+    
+    except MessageServiceError as e:
+        logger.error(f"Error getting unread count: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to get unread count"
+        )
+
+
+@router.patch(
+    "/{message_id}/read",
+    summary="Mark message as read",
+    description="Mark a specific message as read. Only recipient can mark messages as read."
+)
 async def mark_message_as_read(
     message_id: str,
     current_user: dict = Depends(get_current_user),
     db = Depends(get_database)
 ):
-    """Mark message as read"""
+    """
+    Mark message as read.
     
+    **Response:**
+    ```json
+    {
+        "success": true,
+        "already_read": false,
+        "read_at": "2024-01-01T12:00:00"
+    }
+    ```
+    """
     try:
-        message = await db.messages.find_one({"_id": ObjectId(message_id)})
-    except:
+        message_service = MessageService(db)
+        
+        result = await message_service.mark_message_as_read(
+            message_id=message_id,
+            user_id=str(current_user["_id"])
+        )
+        
+        # Notify sender via WebSocket if online
+        if result["success"] and not result.get("already_read"):
+            message = await message_service.message_repo.find_by_id(message_id)
+            
+            if message and manager.is_user_online(message["from_user"]):
+                from websocket.types import WSMessageReadEvent
+                
+                read_event = WSMessageReadEvent.create(
+                    message_id=message_id,
+                    read_by=str(current_user["_id"]),
+                    read_at=result["read_at"]
+                )
+                
+                await manager.send_personal_message(
+                    message["from_user"],
+                    read_event.dict()
+                )
+        
+        return result
+    
+    except MessageServiceError as e:
+        logger.error(f"Error marking message as read: {str(e)}")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid message ID"
+            detail=str(e)
         )
-    
-    if not message:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Message not found"
-        )
-    
-    # Only recipient can mark as read
-    if message["to_user"] != str(current_user["_id"]):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Not authorized"
-        )
-    
-    await db.messages.update_one(
-        {"_id": ObjectId(message_id)},
-        {"$set": {"is_read": True, "read_at": now_ist()}}
-    )
-    
-    # Notify sender via WebSocket
-    if manager.is_user_online(message["from_user"]):
-        await manager.send_personal_message(message["from_user"], {
-            "type": "message_read",
-            "message_id": message_id,
-            "read_by": str(current_user["_id"]),
-            "read_at": now_ist().isoformat()
-        })
-    
-    return {"message": "Message marked as read"}
 
-@router.delete("/{message_id}")
+
+@router.delete(
+    "/{message_id}",
+    summary="Delete message",
+    description="Soft delete a message. Only sender can delete their own messages."
+)
 async def delete_message(
     message_id: str,
     current_user: dict = Depends(get_current_user),
     db = Depends(get_database)
 ):
-    """Soft delete message (only sender can delete)"""
+    """
+    Delete message (soft delete).
     
+    **Response:**
+    ```json
+    {
+        "message": "Message deleted successfully"
+    }
+    ```
+    """
     try:
-        message = await db.messages.find_one({"_id": ObjectId(message_id)})
-    except:
+        message_service = MessageService(db)
+        
+        success = await message_service.delete_message(
+            message_id=message_id,
+            user_id=str(current_user["_id"])
+        )
+        
+        if not success:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Message not found"
+            )
+        
+        return {"message": "Message deleted successfully"}
+    
+    except MessageServiceError as e:
+        logger.error(f"Error deleting message: {str(e)}")
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid message ID"
+            detail=str(e)
         )
-    
-    if not message:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Message not found"
-        )
-    
-    # Only sender can delete
-    if message["from_user"] != str(current_user["_id"]):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only sender can delete messages"
-        )
-    
-    await db.messages.update_one(
-        {"_id": ObjectId(message_id)},
-        {"$set": {"is_deleted": True, "deleted_at": now_ist()}}
-    )
-    
-    return {"message": "Message deleted"}
 
-@router.get("/unread/count")
-async def get_unread_count(
+
+# ==================== CONVERSATION ENDPOINTS ====================
+
+@router.get(
+    "/conversations",
+    response_model=List[ConversationResponse],
+    summary="Get all conversations",
+    description="""
+    Get list of all conversations for current user.
+    Each conversation shows the other user, last message, and unread count.
+    
+    ## Returns
+    Conversations sorted by last message time (newest first).
+    """
+)
+async def get_conversations(
     current_user: dict = Depends(get_current_user),
     db = Depends(get_database)
 ):
-    """Get count of unread messages"""
+    """
+    Get all conversations for current user.
     
-    count = await db.messages.count_documents({
-        "to_user": str(current_user["_id"]),
-        "is_read": False,
-        "is_deleted": False
-    })
+    **Response:** Array of ConversationResponse objects
+    """
+    try:
+        conversation_service = ConversationService(db)
+        
+        conversations = await conversation_service.get_conversations(
+            user_id=str(current_user["_id"])
+        )
+        
+        return conversations
     
-    return {"unread_count": count}
+    except ConversationServiceError as e:
+        logger.error(f"Error retrieving conversations: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to retrieve conversations"
+        )
+
+
+@router.get(
+    "/conversations/{other_user_id}",
+    summary="Get conversation messages",
+    description="""
+    Get all messages in a conversation with another user.
+    
+    ## Query Parameters
+    - `limit`: Maximum messages to return (default: 50, max: 100)
+    - `skip`: Pagination offset (default: 0)
+    
+    ## Returns
+    Messages sorted by newest first with conversation metadata.
+    """
+)
+async def get_conversation_messages(
+    other_user_id: str,
+    limit: int = Query(50, ge=1, le=100),
+    skip: int = Query(0, ge=0),
+    current_user: dict = Depends(get_current_user),
+    db = Depends(get_database)
+):
+    """
+    Get messages in conversation with another user.
+    
+    **Response:**
+    ```json
+    {
+        "messages": [...],
+        "total_messages": 100,
+        "unread_count": 5,
+        "other_user": {...},
+        "pagination": {...}
+    }
+    ```
+    """
+    try:
+        conversation_service = ConversationService(db)
+        
+        conversation_data = await conversation_service.get_conversation_messages(
+            user_id=str(current_user["_id"]),
+            other_user_id=other_user_id,
+            limit=limit,
+            skip=skip
+        )
+        
+        return conversation_data
+    
+    except ConversationServiceError as e:
+        logger.error(f"Error retrieving conversation: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e)
+        )
+
+
+@router.patch(
+    "/conversations/{other_user_id}/read",
+    summary="Mark conversation as read",
+    description="Mark all unread messages from another user as read."
+)
+async def mark_conversation_as_read(
+    other_user_id: str,
+    current_user: dict = Depends(get_current_user),
+    db = Depends(get_database)
+):
+    """
+    Mark all messages in conversation as read.
+    
+    **Response:**
+    ```json
+    {
+        "messages_marked": 5
+    }
+    ```
+    """
+    try:
+        conversation_service = ConversationService(db)
+        
+        count = await conversation_service.mark_conversation_as_read(
+            user_id=str(current_user["_id"]),
+            other_user_id=other_user_id
+        )
+        
+        return {"messages_marked": count}
+    
+    except ConversationServiceError as e:
+        logger.error(f"Error marking conversation as read: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e)
+        )
+
+
+# ==================== THREAD ENDPOINTS ====================
+
+@router.get(
+    "/thread/{message_id}",
+    response_model=MessageThreadResponse,
+    summary="Get message thread",
+    description="""
+    Get complete message thread (root message + all replies).
+    
+    ## Returns
+    - Root message
+    - All replies sorted chronologically
+    - Total reply count
+    """
+)
+async def get_message_thread(
+    message_id: str,
+    current_user: dict = Depends(get_current_user),
+    db = Depends(get_database)
+):
+    """
+    Get message thread with all replies.
+    
+    **Response:** MessageThreadResponse with root and replies
+    """
+    try:
+        thread_service = ThreadService(db)
+        
+        thread = await thread_service.get_thread(
+            thread_root_id=message_id,
+            user_id=str(current_user["_id"])
+        )
+        
+        return thread
+    
+    except ThreadServiceError as e:
+        logger.error(f"Error retrieving thread: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e)
+        )
+
+
+# ==================== CONTEXT MESSAGES ====================
+
+@router.get(
+    "/context/{context_type}/{context_id}",
+    response_model=List[MessageResponse],
+    summary="Get messages by context",
+    description="""
+    Get all messages linked to a specific context.
+    
+    ## Context Types
+    - `task`: Messages linked to a task
+    - `project`: Messages linked to a project
+    - `leave_request`: Messages linked to a leave request
+    - `checkpoint`: Messages linked to a checkpoint
+    
+    ## Query Parameters
+    - `limit`: Maximum messages to return (default: 50, max: 100)
+    """
+)
+async def get_context_messages(
+    context_type: str,
+    context_id: str,
+    limit: int = Query(50, ge=1, le=100),
+    current_user: dict = Depends(get_current_user),
+    db = Depends(get_database)
+):
+    """
+    Get messages linked to a context.
+    
+    **Response:** Array of MessageResponse objects
+    """
+    try:
+        message_service = MessageService(db)
+        
+        messages = await message_service.get_context_messages(
+            context_type=context_type,
+            context_id=context_id,
+            user_id=str(current_user["_id"]),
+            limit=limit
+        )
+        
+        return messages
+    
+    except MessageServiceError as e:
+        logger.error(f"Error retrieving context messages: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(e)
+        )
+
+
+# ==================== CONNECTION STATUS ====================
+
+@router.get(
+    "/connection/status",
+    summary="Get WebSocket connection status",
+    description="Check if current user is connected via WebSocket."
+)
+async def get_connection_status(
+    current_user: dict = Depends(get_current_user)
+):
+    """
+    Get WebSocket connection status.
+    
+    **Response:**
+    ```json
+    {
+        "is_online": true,
+        "total_online_users": 10
+    }
+    ```
+    """
+    user_id = str(current_user["_id"])
+    
+    return {
+        "is_online": manager.is_user_online(user_id),
+        "total_online_users": manager.get_online_count()
+    }
