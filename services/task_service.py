@@ -100,6 +100,13 @@ class TaskService:
         days_until_due = None
 
         if due_date and current_status not in ["completed"]:
+            # ✅ FIX: Make due_date timezone-aware if it's naive
+            if due_date.tzinfo is None:
+                # Assume naive datetime is IST
+                from utils.timezone import IST
+                due_date = due_date.replace(tzinfo=IST)
+            
+            # Now both are timezone-aware, subtraction works
             delta = due_date - now_ist()
             days_until_due = delta.days
             is_overdue = days_until_due < 0
