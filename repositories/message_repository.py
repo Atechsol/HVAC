@@ -457,7 +457,7 @@ class MessageRepository(BaseRepository):
         """
         try:
             messages = await self.find_many(
-                query={
+                filter_query={
                     "$or": [
                         {"from_user": user1_id, "to_user": user2_id},
                         {"from_user": user2_id, "to_user": user1_id}
