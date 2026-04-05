@@ -222,6 +222,21 @@ async def update_user(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="User not found"
         )
+
+    # Prepare update data
+    update_data = {k: v for k, v in user_update.model_dump().items() if v is not None}
+
+    # ✅ Check if email is being updated and if it's already taken
+    if "email" in update_data:
+        email_exists = await db.users.find_one({
+            "email": update_data["email"],
+            "_id": {"$ne": user_id_obj}  # Exclude current user
+        })
+        if email_exists:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Email already exists"
+            )
     
     # Prepare update data
     update_data = {k: v for k, v in user_update.model_dump().items() if v is not None}
