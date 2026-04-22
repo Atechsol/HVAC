@@ -41,6 +41,7 @@ class UserResponse(BaseModel):
 class UserUpdate(BaseModel):
     """Schema for updating user"""
     full_name: Optional[str] = Field(None, min_length=1, max_length=100)
+    email: Optional[EmailStr] = None
     role: Optional[str] = Field(None, pattern="^(super_admin|team_lead|employee)$")
     team_id: Optional[str] = None
     reporting_to: Optional[str] = None
