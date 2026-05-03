@@ -1,58 +1,44 @@
 # Backend/models/user.py
 
-from pydantic import BaseModel, EmailStr, Field
-from typing import Optional, List
+import uuid
+import enum
 from datetime import datetime
-from bson import ObjectId
+from sqlalchemy import String, Boolean, Enum as SAEnum
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import Mapped, mapped_column
+from models.base import Base, UUIDMixin, TimestampMixin
 
-class PyObjectId(ObjectId):
-    """Custom ObjectId for Pydantic models"""
-    @classmethod
-    def __get_validators__(cls):
-        yield cls.validate
 
-    @classmethod
-    def validate(cls, v):
-        if not ObjectId.is_valid(v):
-            raise ValueError("Invalid ObjectId")
-        return ObjectId(v)
+class UserRole(str, enum.Enum):
+    marketing_executive = "marketing_executive"
+    sales_engineer = "sales_engineer"
+    finance_officer = "finance_officer"
+    project_manager = "project_manager"
+    site_manager = "site_manager"
+    service_engineer = "service_engineer"
+    service_coordinator = "service_coordinator"
+    management = "management"
+    system_admin = "system_admin"
 
-    @classmethod
-    def __get_pydantic_json_schema__(cls, core_schema, handler):
-        json_schema = handler(core_schema)
-        json_schema.update(type="string")
-        return json_schema
 
-class OfficeHours(BaseModel):
-    """Office hours configuration"""
-    start: str = "09:00"
-    end: str = "18:00"
+class UserTeam(str, enum.Enum):
+    marketing = "marketing"
+    sales = "sales"
+    finance = "finance"
+    project = "project"
+    service = "service"
+    management = "management"
+    it = "it"
 
-class UserBase(BaseModel):
-    """Base user model with common fields"""
-    email: EmailStr
-    full_name: str = Field(..., min_length=1, max_length=100)
-    role: str = Field(..., pattern="^(super_admin|team_lead|employee)$")
-    is_active: bool = True
-    office_hours: OfficeHours = OfficeHours()
-    required_hours: float = Field(default=8.0, ge=0, le=24)
-    base_salary: float = Field(default=0.0, ge=0)
-    team_id: Optional[str] = None
-    reporting_to: Optional[str] = None
 
-class UserInDB(UserBase):
-    """User model stored in database"""
-    id: PyObjectId = Field(default_factory=PyObjectId, alias="_id")
-    hashed_password: str
-    created_at: datetime = Field(default_factory=datetime.now)
-    updated_at: datetime = Field(default_factory=datetime.now)
-    created_by: Optional[str] = None
-    managed_teams: List[str] = []  # For team_leads only
-    
-    class Config:
-        populate_by_name = True
-        arbitrary_types_allowed = True
-        json_encoders = {ObjectId: str}
+class User(Base, UUIDMixin, TimestampMixin):
+    __tablename__ = "users"
 
-# ✅ ADD THIS: Alias for use in API routes
-User = UserInDB
+    name: Mapped[str] = mapped_column(String(100))
+    email: Mapped[str] = mapped_column(String(255), unique=True, index=True)
+    phone: Mapped[str] = mapped_column(String(50))
+    role: Mapped[UserRole] = mapped_column(SAEnum(UserRole))
+    team: Mapped[UserTeam] = mapped_column(SAEnum(UserTeam))
+    hashed_password: Mapped[str] = mapped_column(String(255))
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(default=None)
