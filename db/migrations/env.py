@@ -11,8 +11,8 @@ from alembic import context
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
 from models.base import Base  # noqa: E402
-# Import all model modules here so Alembic detects them
-# (more models will be added as they're created in later tasks)
+import models.user   # noqa: F401
+import models.audit  # noqa: F401
 
 config = context.config
 
