@@ -4,7 +4,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from core.config import settings
 from db.postgres import engine
 from models.base import Base
-from api.v1.routes import auth
+from api.v1.routes import auth, customers, leads, bod_boq, quotations
 
 
 @asynccontextmanager
@@ -26,6 +26,10 @@ app.add_middleware(
 )
 
 app.include_router(auth.router, prefix="/api/v1")
+app.include_router(customers.router, prefix="/api/v1")
+app.include_router(leads.router, prefix="/api/v1")
+app.include_router(bod_boq.router, prefix="/api/v1")
+app.include_router(quotations.router, prefix="/api/v1")
 
 
 @app.get("/health")
