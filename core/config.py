@@ -1,6 +1,6 @@
 import os
 from pydantic_settings import BaseSettings
-from pydantic import ConfigDict
+from pydantic import ConfigDict, field_validator
 from typing import Optional
 
 class Settings(BaseSettings):
@@ -11,6 +11,16 @@ class Settings(BaseSettings):
     )
     # Database
     DATABASE_URL: str  # postgresql+asyncpg://user:pass@host/dbname
+
+    @field_validator("DATABASE_URL")
+    @classmethod
+    def _use_asyncpg_driver(cls, v: str) -> str:
+        # Managed Postgres providers (e.g. Render) hand out postgres:// / postgresql://
+        if v.startswith("postgres://"):
+            return "postgresql+asyncpg://" + v[len("postgres://"):]
+        if v.startswith("postgresql://"):
+            return "postgresql+asyncpg://" + v[len("postgresql://"):]
+        return v
 
     # JWT
     JWT_SECRET: str
