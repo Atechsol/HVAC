@@ -1,8 +1,125 @@
-# Backend/services/project_service.py
+# HVAC project service — replaces WorkNest project_service
+import uuid
+from datetime import datetime, timezone
+from fastapi import HTTPException
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+from models.project import Project, ProjectStatus, ProjectTeamMember
+from schemas.project import ProjectCreate, ProjectUpdate, TeamMemberAdd
+from core.audit import log_action
+from core.gates import assert_project_close_gates, GateViolation, assert_lead_won_has_accepted_quotation
+from core.notifications import send_email
+from models.audit import AuditAction
 
-"""
-Project Service
-Handles project-related business logic and validations
+
+async def create_project(
+    db: AsyncSession, payload: ProjectCreate, created_by: uuid.UUID
+) -> Project:
+    project = Project(**payload.model_dump(), status=ProjectStatus.onboarding)
+    db.add(project)
+    await db.flush()
+    await log_action(db, "projects", project.id, AuditAction.created, created_by,
+                     new_value=payload.model_dump(mode="json"))
+    await db.commit()
+    await db.refresh(project)
+    return project
+
+
+async def list_projects(
+    db: AsyncSession,
+    status: ProjectStatus | None = None,
+    customer_id: uuid.UUID | None = None,
+    manager_id: uuid.UUID | None = None,
+) -> list[Project]:
+    q = select(Project).where(Project.deleted_at.is_(None))
+    if status:
+        q = q.where(Project.status == status)
+    if customer_id:
+        q = q.where(Project.customer_id == customer_id)
+    if manager_id:
+        q = q.where(Project.project_manager_id == manager_id)
+    result = await db.execute(q.order_by(Project.created_at.desc()))
+    return list(result.scalars().all())
+
+
+async def get_project(db: AsyncSession, project_id: uuid.UUID) -> Project | None:
+    result = await db.execute(
+        select(Project).where(Project.id == project_id, Project.deleted_at.is_(None))
+    )
+    return result.scalar_one_or_none()
+
+
+async def update_project(
+    db: AsyncSession, project: Project, payload: ProjectUpdate, changed_by: uuid.UUID
+) -> Project:
+    prev = {k: str(getattr(project, k)) for k in payload.model_fields_set}
+    for field, value in payload.model_dump(exclude_unset=True).items():
+        setattr(project, field, value)
+    await log_action(db, "projects", project.id, AuditAction.updated, changed_by,
+                     previous_value=prev,
+                     new_value=payload.model_dump(exclude_unset=True, mode="json"))
+    await db.commit()
+    await db.refresh(project)
+    return project
+
+
+async def close_project(db: AsyncSession, project: Project, changed_by: uuid.UUID) -> Project:
+    try:
+        await assert_project_close_gates(db, project.id)
+    except GateViolation as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    project.status = ProjectStatus.closed
+    project.closed_at = datetime.now(timezone.utc)
+    await log_action(db, "projects", project.id, AuditAction.status_changed, changed_by,
+                     previous_value={"status": "handover"},
+                     new_value={"status": ProjectStatus.closed})
+    await db.commit()
+    await db.refresh(project)
+    return project
+
+
+async def add_team_member(
+    db: AsyncSession, project_id: uuid.UUID, payload: TeamMemberAdd
+) -> ProjectTeamMember:
+    member = ProjectTeamMember(
+        project_id=project_id,
+        user_id=payload.user_id,
+        role_in_project=payload.role_in_project,
+    )
+    db.add(member)
+    await db.commit()
+    await db.refresh(member)
+    return member
+
+
+async def create_project_from_lead(
+    db: AsyncSession,
+    lead_id: uuid.UUID,
+    customer_id: uuid.UUID,
+    project_name: str,
+    created_by: uuid.UUID,
+) -> Project:
+    """Auto-create project when lead is set to won."""
+    try:
+        await assert_lead_won_has_accepted_quotation(db, lead_id)
+    except GateViolation as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    project = Project(
+        lead_id=lead_id,
+        customer_id=customer_id,
+        project_name=project_name,
+        status=ProjectStatus.onboarding,
+    )
+    db.add(project)
+    await db.flush()
+    await log_action(db, "projects", project.id, AuditAction.created, created_by,
+                     new_value={"lead_id": str(lead_id), "auto_created": True})
+    send_email("pm@hvac.internal", "New Project Created",
+               f"Project '{project_name}' auto-created from won lead {lead_id}")
+    return project
+
+
+# placeholder below — original WorkNest content removed
 """
 
 from typing import Optional, Dict, Any, List, Tuple

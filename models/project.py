@@ -1,58 +1,49 @@
-from pydantic import BaseModel
-from typing import Optional, List
-from datetime import datetime
+import enum
+import uuid
+from datetime import datetime, date
+from sqlalchemy import String, Boolean, Enum as SAEnum, ForeignKey, Text, Date
+from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.orm import Mapped, mapped_column
+from models.base import Base, UUIDMixin, TimestampMixin
 
-class ProjectDocument(BaseModel):
-    doc_id: str
-    filename: str
-    file_path: str
-    file_size: Optional[int] = None
-    file_type: Optional[str] = None
-    uploaded_by: str  # User ID
-    uploaded_at: datetime = datetime.now()
 
-class ProjectCheckpoint(BaseModel):
-    """Checkpoint embedded in project (like BA milestones)"""
-    checkpoint_id: str
-    name: str
-    description: Optional[str] = None
-    percentage: float  # Must sum to 100 across all checkpoints
-    status: str = "pending"  # pending, in_progress, completed
-    started_at: Optional[datetime] = None
-    completed_at: Optional[datetime] = None
-    notes: Optional[str] = None
-    order: int = 1
-    target_date: Optional[datetime] = None
-    created_at: datetime = datetime.now()
-    updated_at: Optional[datetime] = None
+class ProjectStatus(str, enum.Enum):
+    onboarding = "onboarding"
+    design = "design"
+    procurement = "procurement"
+    execution = "execution"
+    commissioning = "commissioning"
+    handover = "handover"
+    closed = "closed"
 
-class Project(BaseModel):
-    project_name: str
-    description: Optional[str] = None
-    
-    # Assignment (SMC specific)
-    created_by: str  # CEO (super_admin) user_id
-    assigned_to_team_lead: str  # Team Lead user_id
-    team_id: str  # Which team owns this
-    
-    # Checkpoints (like BA milestones)
-    checkpoints: List[ProjectCheckpoint] = []
-    
-    # Documents
-    documents: List[ProjectDocument] = []
-    
-    # Project details
-    status: str = "assigned"  # assigned, in_progress, completed, on_hold, cancelled
-    priority: Optional[str] = "medium"  # low, medium, high, critical
-    
-    # Dates
-    start_date: Optional[datetime] = None
-    due_date: Optional[datetime] = None
-    completion_date: Optional[datetime] = None
-    created_at: datetime = datetime.now()
-    updated_at: Optional[datetime] = None
-    
-    # Progress tracking (auto-calculated from checkpoints)
-    progress_percentage: float = 0.0  # Sum of completed checkpoint percentages
-    total_tasks: int = 0  # Total tasks in this project
-    completed_tasks: int = 0  # Completed tasks
+
+class Project(Base, UUIDMixin, TimestampMixin):
+    __tablename__ = "projects"
+
+    lead_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("leads.id"))
+    agreement_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("project_agreements.id"), nullable=True, default=None
+    )
+    customer_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("customers.id"))
+    project_name: Mapped[str] = mapped_column(String(255))
+    site_address: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
+    project_manager_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("users.id"), nullable=True, default=None
+    )
+    status: Mapped[ProjectStatus] = mapped_column(SAEnum(ProjectStatus), default=ProjectStatus.onboarding)
+    advance_collected: Mapped[bool] = mapped_column(Boolean, default=False)
+    shop_drawings_approved: Mapped[bool] = mapped_column(Boolean, default=False)
+    started_at: Mapped[datetime | None] = mapped_column(nullable=True, default=None)
+    target_completion: Mapped[date | None] = mapped_column(Date, nullable=True, default=None)
+    actual_completion: Mapped[datetime | None] = mapped_column(nullable=True, default=None)
+    closed_at: Mapped[datetime | None] = mapped_column(nullable=True, default=None)
+    deleted_at: Mapped[datetime | None] = mapped_column(nullable=True, default=None)
+
+
+class ProjectTeamMember(Base, UUIDMixin):
+    __tablename__ = "project_team_members"
+
+    project_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("projects.id"))
+    user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"))
+    role_in_project: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    added_at: Mapped[datetime] = mapped_column(default=datetime.utcnow)

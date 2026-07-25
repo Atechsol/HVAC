@@ -4,7 +4,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from core.config import settings
 from db.postgres import engine
 from models.base import Base
-from api.v1.routes import auth, customers, leads, bod_boq, quotations
+from api.v1.routes import (
+    auth, customers, leads, bod_boq, quotations,
+    agreements, invoices, projects, shop_drawings,
+    procurement, inventory, site_execution, handover, service,
+)
 
 
 @asynccontextmanager
@@ -30,6 +34,15 @@ app.include_router(customers.router, prefix="/api/v1")
 app.include_router(leads.router, prefix="/api/v1")
 app.include_router(bod_boq.router, prefix="/api/v1")
 app.include_router(quotations.router, prefix="/api/v1")
+app.include_router(agreements.router, prefix="/api/v1")
+app.include_router(invoices.router, prefix="/api/v1")
+app.include_router(projects.router, prefix="/api/v1")
+app.include_router(shop_drawings.router, prefix="/api/v1")
+app.include_router(procurement.router, prefix="/api/v1")
+app.include_router(inventory.router, prefix="/api/v1")
+app.include_router(site_execution.router, prefix="/api/v1")
+app.include_router(handover.router, prefix="/api/v1")
+app.include_router(service.router, prefix="/api/v1")
 
 
 @app.get("/health")

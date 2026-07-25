@@ -11,8 +11,20 @@ from alembic import context
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(__file__))))
 
 from models.base import Base  # noqa: E402
-import models.user   # noqa: F401
-import models.audit  # noqa: F401
+import models.user       # noqa: F401
+import models.audit      # noqa: F401
+import models.customer   # noqa: F401
+import models.lead       # noqa: F401
+import models.bod_boq    # noqa: F401
+import models.quotation  # noqa: F401
+import models.agreement   # noqa: F401
+import models.project     # noqa: F401
+import models.shop_drawing    # noqa: F401
+import models.procurement    # noqa: F401
+import models.inventory      # noqa: F401
+import models.site_execution  # noqa: F401
+import models.handover        # noqa: F401
+import models.service         # noqa: F401
 
 config = context.config
 
